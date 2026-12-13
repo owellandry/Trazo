@@ -22,6 +22,7 @@ import kotlin.math.roundToInt
 object BucketFillEngine {
     private const val COLOR_TOLERANCE = 66
     private const val ALPHA_TOLERANCE = 24
+    private const val FILL_EDGE_OVERLAP_PIXELS = 1
     private const val MAX_STACK_ENTRIES = 4_000_000
 
     fun createFillBitmap(
@@ -48,9 +49,10 @@ object BucketFillEngine {
         val seed = pixels[startY * width + startX]
         val visited = floodRegion(pixels, width, height, startX, startY, seed)
         if (visited.isEmpty) return null
+        val expanded = expandFillMask(visited, width, height, FILL_EDGE_OVERLAP_PIXELS)
 
         for (index in pixels.indices) {
-            pixels[index] = if (visited.get(index)) fillColorArgb else Color.TRANSPARENT
+            pixels[index] = if (expanded.get(index)) fillColorArgb else Color.TRANSPARENT
         }
 
         return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { mask ->
@@ -169,5 +171,34 @@ object BucketFillEngine {
             }
         }
         return visited
+    }
+
+    /**
+     * Extends the mask beneath the antialiased contour. The fill is rendered below the
+     * drawing layer, so this small overlap closes transparent hairline seams without
+     * changing the visible outline.
+     */
+    private fun expandFillMask(region: BitSet, width: Int, height: Int, radius: Int): BitSet {
+        if (radius <= 0) return region
+        val expanded = region.clone() as BitSet
+        var spanStart = region.nextSetBit(0)
+        while (spanStart >= 0) {
+            val y = spanStart / width
+            val rowStart = y * width
+            val rowEnd = (y + 1) * width
+            val spanEndExclusive = min(region.nextClearBit(spanStart), rowEnd)
+            val left = max(0, spanStart - rowStart - radius)
+            val rightExclusive = min(width, spanEndExclusive - rowStart + radius)
+
+            for (dy in -radius..radius) {
+                val expandedY = y + dy
+                if (expandedY !in 0 until height) continue
+                val start = expandedY * width + left
+                val end = expandedY * width + rightExclusive
+                expanded.set(start, end)
+            }
+            spanStart = region.nextSetBit(spanEndExclusive)
+        }
+        return expanded
     }
 }
