@@ -36,17 +36,12 @@ object MemoryBudgetManager {
         val runtime = Runtime.getRuntime()
         val maxHeapBytes = runtime.maxMemory().coerceAtLeast(128L * 1024L * 1024L)
 
-        // Cap live interactive buffer to 8% of max heap AND max 2048px longest side
-        // so live stroke + committed buffer + compose layers stay comfortably safe from OOM.
+        // Limit actual allocation by heap budget. A separate longest-edge cap made ordinary
+        // canvases render below native resolution even when their bitmap already fit this budget.
         val maxSafeBufferBytes = min(maxHeapBytes / 12L, 16L * 1024L * 1024L)
         val nativeBytes = nativeWidth.toLong() * nativeHeight.toLong() * BYTES_PER_PIXEL
 
         var scale = 1.0f
-        val maxEdge = 1800f
-        val longest = max(nativeWidth, nativeHeight).toFloat()
-        if (longest > maxEdge) {
-            scale = min(scale, maxEdge / longest)
-        }
         if (nativeBytes > maxSafeBufferBytes) {
             val memScale = sqrt(maxSafeBufferBytes.toDouble() / nativeBytes.toDouble()).toFloat()
             scale = min(scale, memScale)
