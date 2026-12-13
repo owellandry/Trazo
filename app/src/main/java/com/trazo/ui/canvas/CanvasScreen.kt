@@ -60,7 +60,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -142,6 +145,7 @@ fun CanvasScreen(
     onOpenExport: () -> Unit,
     onRefreshMemory: () -> Unit
 ) {
+    val snackbarHostState = remember { SnackbarHostState() }
     var activePopover by remember { mutableStateOf(ActiveCanvasPopover.NONE) }
     var tabletDockVisible by remember { mutableStateOf(true) }
     var tabletDockTab by remember { mutableStateOf(TabletDockTab.COLOR) }
@@ -185,8 +189,30 @@ fun CanvasScreen(
         val project = state.project
 
         if (state.isLoading || project == null) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                CircularProgressIndicator(color = StudioAccent)
+            if (state.isLoading || state.loadError == null) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    CircularProgressIndicator(color = StudioAccent)
+                }
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize().padding(24.dp)
+                ) {
+                    Text(
+                        text = state.loadError,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = InkPrimary
+                    )
+                    Text(
+                        text = "No se guardó ningún lienzo vacío sobre el archivo.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = InkMuted
+                    )
+                    TextButton(onClick = onBack) {
+                        Text("Volver a la galería")
+                    }
+                }
             }
             return@BoxWithConstraints
         }
@@ -912,6 +938,16 @@ fun CanvasScreen(
                 }
             }
         }
+    }
+
+    state.saveError?.let { message ->
+        LaunchedEffect(message) { snackbarHostState.showSnackbar(message) }
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+        )
     }
 
     if (showMemoryDialog && state.project != null) {

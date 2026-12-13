@@ -36,9 +36,15 @@ object MemoryBudgetManager {
         val runtime = Runtime.getRuntime()
         val maxHeapBytes = runtime.maxMemory().coerceAtLeast(128L * 1024L * 1024L)
 
-        // Limit actual allocation by heap budget. A separate longest-edge cap made ordinary
-        // canvases render below native resolution even when their bitmap already fit this budget.
-        val maxSafeBufferBytes = min(maxHeapBytes / 12L, 16L * 1024L * 1024L)
+        // On Android 8+, Bitmap pixels live in native memory, not the Java heap. Keep a
+        // bounded working-buffer budget that can hold common 4K canvases at native resolution.
+        // Older Android releases keep bitmap pixels on the Java heap, so use a heap-relative cap.
+        val mb = 1024L * 1024L
+        val maxSafeBufferBytes = if (android.os.Build.VERSION.SDK_INT >= 26) {
+            72L * mb
+        } else {
+            min(maxHeapBytes / 6L, 32L * mb)
+        }
         val nativeBytes = nativeWidth.toLong() * nativeHeight.toLong() * BYTES_PER_PIXEL
 
         var scale = 1.0f

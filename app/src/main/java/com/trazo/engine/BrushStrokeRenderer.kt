@@ -30,6 +30,7 @@ import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -71,6 +72,7 @@ class StrokeRenderCursor {
 object BrushStrokeRenderer {
 
     private val clearXfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+    private val dstOutXfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
     private val rasterPaintLocal = ThreadLocal<Paint>()
     private val strokePaintLocal = ThreadLocal<Paint>()
     private val linePaintLocal = ThreadLocal<Paint>()
@@ -96,8 +98,12 @@ object BrushStrokeRenderer {
     private val mediumStamp by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { createSmoothRadialStamp(hardness = 0.62f) }
     private val airStamp by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { createGaussianAirStamp() }
 
-    // Bounded 28 MB LRU cache for imported raster layer bitmaps so 4K layers never trigger OOM
-    private val rasterLayerCache = object : LruCache<String, Bitmap>(28 * 1024) {
+    // Imported layer pixels are native allocations on modern Android. Keep the cache bounded
+    // relative to the app heap, with a cap large enough for one 4K ARGB layer.
+    private val rasterLayerCacheKb = (Runtime.getRuntime().maxMemory() / 4L / 1024L)
+        .toInt()
+        .coerceIn(8 * 1024, 64 * 1024)
+    private val rasterLayerCache = object : LruCache<String, Bitmap>(rasterLayerCacheKb) {
         override fun sizeOf(key: String, value: Bitmap): Int {
             return (value.allocationByteCount / 1024).coerceAtLeast(1)
         }
@@ -260,6 +266,17 @@ object BrushStrokeRenderer {
         pointFraction: Float = 1f,
         cursor: StrokeRenderCursor? = null
     ) {
+        if (scale != 1f) {
+            val saveCount = canvas.save()
+            canvas.scale(scale, scale)
+            try {
+                renderStroke(canvas, stroke, scale = 1f, pointFraction = pointFraction, cursor = cursor)
+            } finally {
+                canvas.restoreToCount(saveCount)
+            }
+            return
+        }
+
         val rawPoints = stroke.points
         if (rawPoints.isEmpty()) return
 
@@ -274,7 +291,9 @@ object BrushStrokeRenderer {
         val brush = stroke.brush
         val isEraser = stroke.isEraser || brush.isEraser
         val baseR = (brush.baseSizePx * 0.5f * scale).coerceAtLeast(0.6f)
-        val strokeSeed = stroke.id.hashCode()
+        val firstPoint = rawPoints.first()
+        val coordinateSeed = 31 * (firstPoint.x * 4f).roundToInt() + (firstPoint.y * 4f).roundToInt()
+        val strokeSeed = 31 * coordinateSeed + stroke.timestampMs.hashCode()
 
         // Fast, razor-continuous tapered capsule ribbon for hard/medium ROUND pens & erasers
         if ((isEraser || (brush.nibShape == BrushNibShape.ROUND && brush.hardness >= 0.70f)) &&
@@ -390,8 +409,17 @@ object BrushStrokeRenderer {
         val useAlphaLayer = !isEraser && strokeAlpha < 254
         var savedLayer = -1
         if (isEraser) {
-            paint.xfermode = clearXfermode
-            paint.color = Color.argb(strokeAlpha, 0, 0, 0)
+            if (strokeAlpha < 254) {
+                val bounds = computeStrokeBounds(pts, scale, pad = baseR * 2.4f + 8f)
+                savedLayer = canvas.saveLayer(bounds, obtainEraserLayerPaint(strokeAlpha))
+                paint.xfermode = null
+                paint.color = Color.BLACK
+                paint.alpha = 255
+            } else {
+                paint.xfermode = clearXfermode
+                paint.color = Color.BLACK
+                paint.alpha = 255
+            }
         } else {
             paint.xfermode = null
             if (useAlphaLayer) {
@@ -1180,7 +1208,12 @@ object BrushStrokeRenderer {
             layerAlphaPaintLocal.set(it)
         }
         p.alpha = alpha.coerceIn(0, 255)
+        p.xfermode = null
         return p
+    }
+
+    private fun obtainEraserLayerPaint(alpha: Int): Paint = obtainLayerAlphaPaint(alpha).apply {
+        xfermode = dstOutXfermode
     }
 
     /**

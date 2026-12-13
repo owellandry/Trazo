@@ -69,16 +69,6 @@ data class CanvasGestureSettings(
  */
 class SPenCanvasView(context: Context) : View(context) {
 
-    private data class SharpStrokeOverlay(
-        val stroke: DrawingStroke,
-        val bounds: RectF
-    )
-
-    private data class RasterRenderPlan(
-        val project: CanvasProjectData,
-        val overlayIdsToRemove: Set<String>
-    )
-
     var activeBrush: BrushConfig? = null
     var activeColorArgb: Int = Color.BLACK
     var activeLayerId: String = ""
@@ -107,10 +97,6 @@ class SPenCanvasView(context: Context) : View(context) {
     private var queuedRevision: Int = -1
     private var renderThread: HandlerThread? = null
     private var renderHandler: Handler? = null
-    // Recent opaque top-layer strokes stay vector-backed so releasing the stylus does not
-    // replace the screen-resolution live stroke with a visibly enlarged low-resolution bitmap.
-    private val sharpStrokeOverlays = ArrayList<SharpStrokeOverlay>()
-    private val sharpStrokeOverlayIds = HashSet<String>()
 
     // Full 2D Matrix Viewport Transform:
     // canvas center -> screen (viewCenterX, viewCenterY), scaled, optionally flipped H, rotated 360°
@@ -126,8 +112,6 @@ class SPenCanvasView(context: Context) : View(context) {
     private val tempPoint = FloatArray(2)
     private val bitmapSrc = Rect()
     private val bitmapDst = RectF()
-    private val visibleCanvasBounds = RectF()
-    private val visibleCanvasCorners = FloatArray(8)
 
     // Active stroke state
     private var isDrawingStroke = false
@@ -240,10 +224,6 @@ class SPenCanvasView(context: Context) : View(context) {
             lastRenderedRevision = -1
             bakedStrokeCount = 0
             bakedAheadIds.clear()
-        }
-
-        if (previous == null && sharpStrokeOverlays.isEmpty()) {
-            seedRecentSharpOverlays(project)
         }
 
         if (revision == lastRenderedRevision) return
@@ -382,12 +362,12 @@ class SPenCanvasView(context: Context) : View(context) {
         var index = bakedStrokeCount.coerceAtLeast(0)
         while (index < project.strokes.size) {
             val stroke = project.strokes[index]
-            if (stroke.id in bakedAheadIds || stroke.id in sharpStrokeOverlayIds) {
+            if (stroke.id in bakedAheadIds) {
                 index++
                 continue
             }
             val isEraser = stroke.isEraser || stroke.brush.isEraser
-            if (isEraser && (!canApplyEraserIncrementally(project, stroke) || hasSharpOverlayForLayer(stroke.layerId))) {
+            if (isEraser && !canApplyEraserIncrementally(project, stroke)) {
                 bakedAheadIds.clear()
                 requestFullRender(project, revision)
                 return false
@@ -396,11 +376,6 @@ class SPenCanvasView(context: Context) : View(context) {
                 bakedAheadIds.clear()
                 requestFullRender(project, revision)
                 return false
-            }
-            if (!isEraser && shouldUseSharpOverlay(stroke, project)) {
-                addSharpStrokeOverlay(stroke)
-                index++
-                continue
             }
             BrushStrokeRenderer.renderStroke(canvas, stroke, scale = scale)
             if (isEraser) pendingBake.removeAll { it.id == stroke.id }
@@ -414,17 +389,15 @@ class SPenCanvasView(context: Context) : View(context) {
     private fun requestFullRender(project: CanvasProjectData, revision: Int) {
         val spec = bufferSpec ?: return
         val canvas = committedCanvas
-        val renderPlan = buildRasterRenderPlan(project)
         val hasEraserStrokes = project.strokes.any { it.isEraser || it.brush.isEraser }
         val heavy = project.strokes.size > 60 || project.hasRasterLayers || hasEraserStrokes
         if (!heavy && canvas != null) {
             BrushStrokeRenderer.renderProject(
                 targetCanvas = canvas,
-                project = renderPlan.project,
+                project = project,
                 scale = spec.scaleFromNative,
                 forceTransparentBackground = true
             )
-            removeSharpStrokeOverlays(renderPlan.overlayIdsToRemove)
             bakedStrokeCount = project.strokes.size
             bakedAheadIds.clear()
             absorbPendingCoveredBy(project)
@@ -444,7 +417,7 @@ class SPenCanvasView(context: Context) : View(context) {
             rendered.density = Bitmap.DENSITY_NONE
             BrushStrokeRenderer.renderProject(
                 targetCanvas = Canvas(rendered),
-                project = renderPlan.project,
+                project = project,
                 scale = scale,
                 forceTransparentBackground = true
             )
@@ -459,7 +432,6 @@ class SPenCanvasView(context: Context) : View(context) {
                 if (previousBitmap != null && previousBitmap !== rendered && !previousBitmap.isRecycled) {
                     previousBitmap.recycle()
                 }
-                removeSharpStrokeOverlays(renderPlan.overlayIdsToRemove)
                 bakedStrokeCount = project.strokes.size
                 bakedAheadIds.clear()
                 absorbPendingCoveredBy(project)
@@ -514,20 +486,11 @@ class SPenCanvasView(context: Context) : View(context) {
         val project = currentProject
         for (stroke in pendingBake) {
             val isEraser = stroke.isEraser || stroke.brush.isEraser
-            if (isEraser && (
-                    project == null || !canApplyEraserIncrementally(project, stroke) ||
-                        hasSharpOverlayForLayer(stroke.layerId)
-                    )
-            ) {
+            if (isEraser && (project == null || !canApplyEraserIncrementally(project, stroke))) {
                 return false
             }
             if (!isEraser && !strokeBakesOnFlattenedTop(stroke.layerId)) {
                 return false
-            }
-            if (!isEraser && shouldUseSharpOverlay(stroke, project)) {
-                addSharpStrokeOverlay(stroke)
-                bakedAheadIds.add(stroke.id)
-                continue
             }
             BrushStrokeRenderer.renderStroke(canvas, stroke, scale = scale)
             bakedAheadIds.add(stroke.id)
@@ -536,93 +499,10 @@ class SPenCanvasView(context: Context) : View(context) {
         return true
     }
 
-    private fun strokeBakesOnFlattenedTop(
-        layerId: String,
-        project: CanvasProjectData? = currentProject
-    ): Boolean {
-        project ?: return false
-        val top = project.layers.lastOrNull { it.isVisible && it.opacity > 0.005f } ?: return false
-        return layerId == top.id && top.opacity >= 0.999999f && top.blendMode.equals("normal", ignoreCase = true)
-    }
-
-    private fun shouldUseSharpOverlay(stroke: DrawingStroke, project: CanvasProjectData?): Boolean {
-        if (stroke.isEraser || stroke.brush.isEraser || !strokeBakesOnFlattenedTop(stroke.layerId, project)) return false
-        val scaleFromNative = bufferSpec?.scaleFromNative ?: 1f
-        return viewScale > scaleFromNative * 1.01f || hasSharpOverlayForLayer(stroke.layerId)
-    }
-
-    private fun addSharpStrokeOverlay(stroke: DrawingStroke) {
-        if (stroke.points.isEmpty() || !sharpStrokeOverlayIds.add(stroke.id)) return
-        var left = Float.POSITIVE_INFINITY
-        var top = Float.POSITIVE_INFINITY
-        var right = Float.NEGATIVE_INFINITY
-        var bottom = Float.NEGATIVE_INFINITY
-        stroke.points.forEach { point ->
-            left = min(left, point.x)
-            top = min(top, point.y)
-            right = max(right, point.x)
-            bottom = max(bottom, point.y)
-        }
-        val pad = max(4f, stroke.brush.baseSizePx * 2.5f)
-        sharpStrokeOverlays.add(
-            SharpStrokeOverlay(
-                stroke = stroke,
-                bounds = RectF(left - pad, top - pad, right + pad, bottom + pad)
-            )
-        )
-    }
-
-    private fun hasSharpOverlayForLayer(layerId: String): Boolean =
-        sharpStrokeOverlays.any { it.stroke.layerId == layerId }
-
-    private fun removeSharpStrokeOverlays(ids: Set<String>) {
-        if (ids.isEmpty()) return
-        sharpStrokeOverlays.removeAll { it.stroke.id in ids }
-        sharpStrokeOverlayIds.removeAll(ids)
-    }
-
-    private fun buildRasterRenderPlan(project: CanvasProjectData): RasterRenderPlan {
-        val projectStrokeIds = project.strokes.asSequence().map { it.id }.toHashSet()
-        val overlayIdsToRemove = LinkedHashSet<String>()
-        val overlayIdsToExclude = HashSet<String>()
-        val staleIds = HashSet<String>()
-
-        sharpStrokeOverlays.forEach { overlay ->
-            val stroke = overlay.stroke
-            if (stroke.id !in projectStrokeIds) {
-                staleIds.add(stroke.id)
-            } else {
-                val index = project.strokes.indexOfFirst { it.id == stroke.id }
-                val hasLaterLayerEraser = index >= 0 && project.strokes
-                    .asSequence()
-                    .drop(index + 1)
-                    .any { later ->
-                        later.layerId == stroke.layerId && (later.isEraser || later.brush.isEraser)
-                    }
-                if (strokeBakesOnFlattenedTop(stroke.layerId, project) && !hasLaterLayerEraser) {
-                    overlayIdsToExclude.add(stroke.id)
-                } else {
-                    overlayIdsToRemove.add(stroke.id)
-                }
-            }
-        }
-
-        removeSharpStrokeOverlays(staleIds)
-        val rasterProject = if (overlayIdsToExclude.isEmpty()) {
-            project
-        } else {
-            project.copy(strokes = project.strokes.filterNot { it.id in overlayIdsToExclude })
-        }
-        return RasterRenderPlan(rasterProject, overlayIdsToRemove)
-    }
-
-    private fun seedRecentSharpOverlays(project: CanvasProjectData) {
-        val top = project.layers.lastOrNull { it.isVisible && it.opacity > 0.005f } ?: return
-        if (top.opacity < 0.999999f || !top.blendMode.equals("normal", ignoreCase = true)) return
-        val topStrokes = project.strokes.filter { it.layerId == top.id }
-        val lastEraserIndex = topStrokes.indexOfLast { it.isEraser || it.brush.isEraser }
-        topStrokes.drop(lastEraserIndex + 1).asReversed().take(24).asReversed()
-            .forEach(::addSharpStrokeOverlay)
+    private fun strokeBakesOnFlattenedTop(layerId: String): Boolean {
+        val project = currentProject ?: return true
+        val top = project.layers.lastOrNull { it.isVisible && it.opacity > 0.005f } ?: return true
+        return layerId == top.id && top.opacity >= 0.999f
     }
 
     /** Clearing the flattened buffer is exact only when one visible layer contributes pixels. */
@@ -747,13 +627,10 @@ class SPenCanvasView(context: Context) : View(context) {
         val bx = (cx * spec.scaleFromNative).roundToInt()
         val by = (cy * spec.scaleFromNative).roundToInt()
 
-        var pixel = if (bmp != null && !bmp.isRecycled && bx in 0 until bmp.width && by in 0 until bmp.height) {
+        val pixel = if (bmp != null && !bmp.isRecycled && bx in 0 until bmp.width && by in 0 until bmp.height) {
             bmp.getPixel(bx, by)
         } else {
             Color.TRANSPARENT
-        }
-        if (sharpStrokeOverlays.any { it.bounds.contains(cx, cy) }) {
-            pixel = sampleSharpOverlaysOverPixel(cx, cy, pixel, project)
         }
 
         val alpha = Color.alpha(pixel)
@@ -767,30 +644,6 @@ class SPenCanvasView(context: Context) : View(context) {
         val g = (Color.green(pixel) * f + Color.green(baseBg) * (1f - f)).roundToInt().coerceIn(0, 255)
         val b = (Color.blue(pixel) * f + Color.blue(baseBg) * (1f - f)).roundToInt().coerceIn(0, 255)
         return Color.rgb(r, g, b)
-    }
-
-    private fun sampleSharpOverlaysOverPixel(
-        canvasX: Float,
-        canvasY: Float,
-        basePixel: Int,
-        project: CanvasProjectData
-    ): Int {
-        val topLayerId = project.layers.lastOrNull { it.isVisible && it.opacity > 0.005f }?.id ?: return basePixel
-        val sampleBitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
-        sampleBitmap.density = Bitmap.DENSITY_NONE
-        return try {
-            sampleBitmap.setPixel(0, 0, basePixel)
-            val sampleCanvas = Canvas(sampleBitmap)
-            sampleCanvas.translate(0.5f - canvasX, 0.5f - canvasY)
-            sharpStrokeOverlays.forEach { overlay ->
-                if (overlay.stroke.layerId == topLayerId && overlay.bounds.contains(canvasX, canvasY)) {
-                    BrushStrokeRenderer.renderStroke(sampleCanvas, overlay.stroke, scale = 1f)
-                }
-            }
-            sampleBitmap.getPixel(0, 0)
-        } finally {
-            sampleBitmap.recycle()
-        }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -838,19 +691,11 @@ class SPenCanvasView(context: Context) : View(context) {
             canvas.drawBitmap(bmp, bitmapSrc, bitmapDst, bitmapPaint)
         }
 
-        val topVisibleLayer = project.layers.lastOrNull { it.isVisible && it.opacity > 0.005f }
-        if (topVisibleLayer != null && topVisibleLayer.opacity >= 0.999999f &&
-            topVisibleLayer.blendMode.equals("normal", ignoreCase = true) && sharpStrokeOverlays.isNotEmpty()
-        ) {
-            updateVisibleCanvasBounds()
-            sharpStrokeOverlays.forEach { overlay ->
-                val bounds = overlay.bounds
-                if (overlay.stroke.layerId == topVisibleLayer.id &&
-                    bounds.right >= visibleCanvasBounds.left && bounds.left <= visibleCanvasBounds.right &&
-                    bounds.bottom >= visibleCanvasBounds.top && bounds.top <= visibleCanvasBounds.bottom
-                ) {
-                    BrushStrokeRenderer.renderStroke(canvas, overlay.stroke, scale = 1f)
-                }
+        // Keep a newly committed stroke visible while an asynchronous full-layer bake is pending.
+        // It may briefly sit above the other layers; the next completed render restores layer order.
+        pendingBake.forEach { stroke ->
+            if (!stroke.isEraser && !stroke.brush.isEraser) {
+                BrushStrokeRenderer.renderStroke(canvas, stroke, scale = 1f)
             }
         }
 
@@ -942,29 +787,6 @@ class SPenCanvasView(context: Context) : View(context) {
             loupeRingPaint.strokeWidth = 1.6f * density
             canvas.drawCircle(eyedropperScreenX, eyedropperScreenY, 6f * density, loupeRingPaint)
         }
-    }
-
-    private fun updateVisibleCanvasBounds() {
-        visibleCanvasCorners[0] = 0f
-        visibleCanvasCorners[1] = 0f
-        visibleCanvasCorners[2] = width.toFloat()
-        visibleCanvasCorners[3] = 0f
-        visibleCanvasCorners[4] = width.toFloat()
-        visibleCanvasCorners[5] = height.toFloat()
-        visibleCanvasCorners[6] = 0f
-        visibleCanvasCorners[7] = height.toFloat()
-        screenToCanvasMatrix.mapPoints(visibleCanvasCorners)
-        var left = Float.POSITIVE_INFINITY
-        var top = Float.POSITIVE_INFINITY
-        var right = Float.NEGATIVE_INFINITY
-        var bottom = Float.NEGATIVE_INFINITY
-        for (index in 0 until 8 step 2) {
-            left = min(left, visibleCanvasCorners[index])
-            top = min(top, visibleCanvasCorners[index + 1])
-            right = max(right, visibleCanvasCorners[index])
-            bottom = max(bottom, visibleCanvasCorners[index + 1])
-        }
-        visibleCanvasBounds.set(left, top, right, bottom)
     }
 
     override fun onHoverEvent(event: MotionEvent): Boolean {
@@ -1294,7 +1116,8 @@ class SPenCanvasView(context: Context) : View(context) {
 
     private fun appendIfMoved(pt: StrokePoint): Boolean {
         val prev = activePoints.lastOrNull()
-        if (prev == null || hypot(pt.x - prev.x, pt.y - prev.y) >= 0.6f) {
+        val minDistance = min(0.6f, 0.75f / viewScale).coerceAtLeast(0.25f)
+        if (prev == null || hypot(pt.x - prev.x, pt.y - prev.y) >= minDistance) {
             activePoints.add(pt)
             return true
         }
@@ -1316,10 +1139,7 @@ class SPenCanvasView(context: Context) : View(context) {
             val canvas = committedCanvas
             val canBake = !activeStrokeIsEraser && strokeBakesOnFlattenedTop(committed.layerId)
             val scale = bufferSpec?.scaleFromNative ?: 1f
-            if (canBake && shouldUseSharpOverlay(committed, currentProject)) {
-                addSharpStrokeOverlay(committed)
-                bakedAheadIds.add(committed.id)
-            } else if (canBake && canvas != null && !fullRenderInFlight) {
+            if (canBake && canvas != null && !fullRenderInFlight) {
                 BrushStrokeRenderer.renderStroke(canvas, committed, scale = scale)
                 bakedAheadIds.add(committed.id)
             } else {

@@ -6,11 +6,16 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -56,7 +61,16 @@ private fun TrazoStudioApp(
     viewModel: StudioViewModel = viewModel()
 ) {
     val navController = rememberNavController()
+    val lifecycleOwner = LocalLifecycleOwner.current
     var exportingArtwork by remember { mutableStateOf<ArtworkEntity?>(null) }
+
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) viewModel.saveNow()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     NavHost(
         navController = navController,
@@ -72,7 +86,6 @@ private fun TrazoStudioApp(
                 onStatusFilterChange = viewModel::setStatusFilter,
                 onTagClick = viewModel::selectTag,
                 onOpenArtwork = { artworkId ->
-                    viewModel.openArtwork(artworkId)
                     navController.navigate(TrazoRoutes.canvas(artworkId))
                 },
                 onOpenTimelapse = { artworkId ->
@@ -106,6 +119,10 @@ private fun TrazoStudioApp(
             val artworkId = backStackEntry.arguments?.getString("artworkId") ?: return@composable
             val canvasState by viewModel.canvasState.collectAsStateWithLifecycle()
             val brushes by viewModel.brushes.collectAsStateWithLifecycle()
+
+            LaunchedEffect(artworkId) {
+                viewModel.openArtwork(artworkId)
+            }
 
             CanvasScreen(
                 state = canvasState,

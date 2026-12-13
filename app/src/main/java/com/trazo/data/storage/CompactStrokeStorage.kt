@@ -1,5 +1,6 @@
 package com.trazo.data.storage
 
+import android.util.AtomicFile
 import com.trazo.data.model.BrushConfig
 import com.trazo.data.model.BrushNibShape
 import com.trazo.data.model.CanvasProjectData
@@ -12,8 +13,6 @@ import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.util.UUID
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
@@ -34,7 +33,6 @@ object CompactStrokeStorage {
 
     fun saveProject(file: File, project: CanvasProjectData): Long {
         file.parentFile?.mkdirs()
-        val tempFile = File(file.parentFile, "${file.name}.tmp")
 
         // Deduplicate brush configurations used across strokes
         val brushPalette = mutableListOf<BrushConfig>()
@@ -57,12 +55,11 @@ object CompactStrokeStorage {
         // Map layer IDs to short indices
         val layerIndexById = project.layers.withIndex().associate { (i, l) -> l.id to i }
 
-        DataOutputStream(
-            BufferedOutputStream(
-                GZIPOutputStream(FileOutputStream(tempFile)),
-                16 * 1024
-            )
-        ).use { out ->
+        val atomicFile = AtomicFile(file)
+        val fileStream = atomicFile.startWrite()
+        try {
+            val gzipStream = GZIPOutputStream(fileStream)
+            val out = DataOutputStream(BufferedOutputStream(gzipStream, 16 * 1024))
             out.writeInt(MAGIC)
             out.writeShort(FORMAT_VERSION)
             out.writeInt(project.widthPx)
@@ -154,224 +151,206 @@ object CompactStrokeStorage {
             }
 
             writeStringMap(out, project.sourceMetadata)
+            out.flush()
+            gzipStream.finish()
+            atomicFile.finishWrite(fileStream)
+        } catch (failure: Throwable) {
+            try {
+                atomicFile.failWrite(fileStream)
+            } catch (cleanupFailure: Throwable) {
+                failure.addSuppressed(cleanupFailure)
+            }
+            throw failure
         }
-
-        if (file.exists()) file.delete()
-        tempFile.renameTo(file)
         return file.length()
     }
 
-    fun loadProject(
-        file: File,
-        fallbackWidth: Int,
-        fallbackHeight: Int,
-        fallbackBackgroundArgb: Int
-    ): CanvasProjectData {
-        if (!file.exists() || file.length() == 0L) {
-            return CanvasProjectData(
-                widthPx = fallbackWidth,
-                heightPx = fallbackHeight,
-                backgroundColorArgb = fallbackBackgroundArgb,
-                layers = listOf(DrawingLayer(name = "Capa 1")),
-                strokes = emptyList()
+    fun loadProject(file: File): CanvasProjectData {
+        return DataInputStream(
+            BufferedInputStream(
+                GZIPInputStream(AtomicFile(file).openRead()),
+                16 * 1024
             )
-        }
+        ).use { input ->
+            val magic = input.readInt()
+            if (magic != MAGIC) error("Unsupported format")
+            val version = input.readUnsignedShort()
+            if (version !in 1..FORMAT_VERSION) error("Unsupported format version: $version")
+            val width = input.readInt()
+            val height = input.readInt()
+            val bgArgb = input.readInt()
 
-        return runCatching {
-            DataInputStream(
-                BufferedInputStream(
-                    GZIPInputStream(FileInputStream(file)),
-                    16 * 1024
-                )
-            ).use { input ->
-                val magic = input.readInt()
-                if (magic != MAGIC) error("Unsupported format")
-                val version = input.readUnsignedShort()
-                if (version !in 1..FORMAT_VERSION) error("Unsupported format version: $version")
-                val width = input.readInt()
-                val height = input.readInt()
-                val bgArgb = input.readInt()
-
-                val layerCount = input.readUnsignedShort()
-                val layers = ArrayList<DrawingLayer>(layerCount.coerceAtLeast(1))
-                repeat(layerCount) {
-                    val id = input.readUTF()
-                    val name = input.readUTF()
-                    val visible = input.readBoolean()
-                    val opacity = input.readUnsignedByte() / 255f
-                    val rasterPath = if (version >= 2) input.readUTF().ifBlank { null } else null
-                    val sourceType: String?
-                    val rasterTransform: RasterLayerTransform?
-                    val blendMode: String
-                    val isLocked: Boolean
-                    val isAlphaLocked: Boolean
-                    val effectsEnabled: Boolean
-                    val hue: Float
-                    val saturation: Float
-                    val brightness: Float
-                    val sourceMetadata: Map<String, String>
-                    if (version >= 3) {
-                        sourceType = input.readUTF().ifBlank { null }
-                        rasterTransform = if (input.readBoolean()) {
-                            RasterLayerTransform(
-                                x = input.readFloat(),
-                                y = input.readFloat(),
-                                widthPx = input.readInt(),
-                                heightPx = input.readInt(),
-                                scale = input.readFloat(),
-                                rotationDeg = input.readFloat()
-                            )
-                        } else null
-                        blendMode = input.readUTF()
-                        isLocked = input.readBoolean()
-                        isAlphaLocked = input.readBoolean()
-                        effectsEnabled = input.readBoolean()
-                        hue = input.readFloat()
-                        saturation = input.readFloat()
-                        brightness = input.readFloat()
-                        sourceMetadata = readStringMap(input)
-                    } else {
-                        sourceType = null
-                        rasterTransform = null
-                        blendMode = "normal"
-                        isLocked = false
-                        isAlphaLocked = false
-                        effectsEnabled = false
-                        hue = 0f
-                        saturation = 0f
-                        brightness = 0f
-                        sourceMetadata = emptyMap()
-                    }
-                    layers.add(
-                        DrawingLayer(
-                            id = id,
-                            name = name,
-                            isVisible = visible,
-                            opacity = opacity,
-                            rasterImagePath = rasterPath,
-                            sourceType = sourceType,
-                            rasterTransform = rasterTransform,
-                            blendMode = blendMode,
-                            isLocked = isLocked,
-                            isAlphaLocked = isAlphaLocked,
-                            effectsEnabled = effectsEnabled,
-                            hue = hue,
-                            saturation = saturation,
-                            brightness = brightness,
-                            sourceMetadata = sourceMetadata
+            val layerCount = input.readUnsignedShort()
+            val layers = ArrayList<DrawingLayer>(layerCount.coerceAtLeast(1))
+            repeat(layerCount) {
+                val id = input.readUTF()
+                val name = input.readUTF()
+                val visible = input.readBoolean()
+                val opacity = input.readUnsignedByte() / 255f
+                val rasterPath = if (version >= 2) input.readUTF().ifBlank { null } else null
+                val sourceType: String?
+                val rasterTransform: RasterLayerTransform?
+                val blendMode: String
+                val isLocked: Boolean
+                val isAlphaLocked: Boolean
+                val effectsEnabled: Boolean
+                val hue: Float
+                val saturation: Float
+                val brightness: Float
+                val sourceMetadata: Map<String, String>
+                if (version >= 3) {
+                    sourceType = input.readUTF().ifBlank { null }
+                    rasterTransform = if (input.readBoolean()) {
+                        RasterLayerTransform(
+                            x = input.readFloat(),
+                            y = input.readFloat(),
+                            widthPx = input.readInt(),
+                            heightPx = input.readInt(),
+                            scale = input.readFloat(),
+                            rotationDeg = input.readFloat()
                         )
+                    } else null
+                    blendMode = input.readUTF()
+                    isLocked = input.readBoolean()
+                    isAlphaLocked = input.readBoolean()
+                    effectsEnabled = input.readBoolean()
+                    hue = input.readFloat()
+                    saturation = input.readFloat()
+                    brightness = input.readFloat()
+                    sourceMetadata = readStringMap(input)
+                } else {
+                    sourceType = null
+                    rasterTransform = null
+                    blendMode = "normal"
+                    isLocked = false
+                    isAlphaLocked = false
+                    effectsEnabled = false
+                    hue = 0f
+                    saturation = 0f
+                    brightness = 0f
+                    sourceMetadata = emptyMap()
+                }
+                layers.add(
+                    DrawingLayer(
+                        id = id,
+                        name = name,
+                        isVisible = visible,
+                        opacity = opacity,
+                        rasterImagePath = rasterPath,
+                        sourceType = sourceType,
+                        rasterTransform = rasterTransform,
+                        blendMode = blendMode,
+                        isLocked = isLocked,
+                        isAlphaLocked = isAlphaLocked,
+                        effectsEnabled = effectsEnabled,
+                        hue = hue,
+                        saturation = saturation,
+                        brightness = brightness,
+                        sourceMetadata = sourceMetadata
                     )
-                }
-                if (layers.isEmpty()) {
-                    layers.add(DrawingLayer(name = "Capa 1"))
-                }
-
-                val brushCount = input.readUnsignedShort()
-                val brushPalette = ArrayList<BrushConfig>(brushCount)
-                val nibValues = BrushNibShape.entries
-                repeat(brushCount) {
-                    val id = input.readUTF()
-                    val name = input.readUTF()
-                    val nibOrd = input.readUnsignedByte().coerceIn(0, nibValues.lastIndex)
-                    val baseSize = input.readFloat()
-                    val opacity = input.readUnsignedByte() / 255f
-                    val hardness = input.readUnsignedByte() / 255f
-                    val spacing = (input.readUnsignedByte() / 255f).coerceAtLeast(0.05f)
-                    val pSize = input.readUnsignedByte() / 255f
-                    val pOp = input.readUnsignedByte() / 255f
-                    val tiltSens = input.readUnsignedByte() / 255f
-                    val smoothing = input.readUnsignedByte() / 255f
-                    val scatter = input.readUnsignedByte() / 255f
-                    val taper = input.readUnsignedByte() / 255f
-                    val angle = input.readUnsignedShort().toFloat()
-                    val isEraser = input.readBoolean()
-                    brushPalette.add(
-                        BrushConfig(
-                            id = id,
-                            name = name,
-                            category = "Guardado",
-                            nibShape = nibValues[nibOrd],
-                            baseSizePx = baseSize,
-                            opacity = opacity,
-                            hardness = hardness,
-                            spacing = spacing,
-                            pressureSizeSensitivity = pSize,
-                            pressureOpacitySensitivity = pOp,
-                            tiltSensitivity = tiltSens,
-                            smoothing = smoothing,
-                            scatter = scatter,
-                            taper = taper,
-                            nibAngleDeg = angle,
-                            isEraser = isEraser,
-                            isBuiltIn = false
-                        )
-                    )
-                }
-
-                val strokeCount = input.readInt()
-                val strokes = ArrayList<DrawingStroke>(strokeCount)
-                repeat(strokeCount) {
-                    val layerIdx = input.readUnsignedShort().coerceIn(0, layers.lastIndex)
-                    val brushIdx = input.readUnsignedShort().coerceIn(0, (brushPalette.size - 1).coerceAtLeast(0))
-                    val colorArgb = input.readInt()
-                    val isEraser = input.readBoolean()
-                    val timestamp = input.readLong()
-
-                    val ptCount = input.readInt()
-                    val pts = ArrayList<StrokePoint>(ptCount)
-                    var qx = 0
-                    var qy = 0
-                    repeat(ptCount) {
-                        qx += input.readInt()
-                        qy += input.readInt()
-                        val pressure = input.readUnsignedByte() / 255f
-                        val tilt = (input.readUnsignedByte() / 255f) * (PI / 2.0).toFloat()
-                        val orient = ((input.readUnsignedByte() / 255f) * (2f * PI.toFloat())) - PI.toFloat()
-                        pts.add(
-                            StrokePoint(
-                                x = qx / 4f,
-                                y = qy / 4f,
-                                pressure = pressure,
-                                tilt = tilt,
-                                orientation = orient
-                            )
-                        )
-                    }
-                    val brush = brushPalette.getOrNull(brushIdx) ?: com.trazo.data.model.BuiltInBrushes.defaults.first()
-                    strokes.add(
-                        DrawingStroke(
-                            id = UUID.randomUUID().toString(),
-                            layerId = layers[layerIdx].id,
-                            brush = brush,
-                            colorArgb = colorArgb,
-                            isEraser = isEraser,
-                            points = pts,
-                            timestampMs = timestamp
-                        )
-                    )
-                }
-
-                val sourceMetadata = if (version >= 3) readStringMap(input) else emptyMap()
-
-                CanvasProjectData(
-                    widthPx = width,
-                    heightPx = height,
-                    backgroundColorArgb = bgArgb,
-                    layers = layers,
-                    strokes = strokes,
-                    sourceMetadata = sourceMetadata
                 )
             }
-        }.getOrElse {
+            if (layers.isEmpty()) {
+                layers.add(DrawingLayer(name = "Capa 1"))
+            }
+
+            val brushCount = input.readUnsignedShort()
+            val brushPalette = ArrayList<BrushConfig>(brushCount)
+            val nibValues = BrushNibShape.entries
+            repeat(brushCount) {
+                val id = input.readUTF()
+                val name = input.readUTF()
+                val nibOrd = input.readUnsignedByte().coerceIn(0, nibValues.lastIndex)
+                val baseSize = input.readFloat()
+                val opacity = input.readUnsignedByte() / 255f
+                val hardness = input.readUnsignedByte() / 255f
+                val spacing = (input.readUnsignedByte() / 255f).coerceAtLeast(0.05f)
+                val pSize = input.readUnsignedByte() / 255f
+                val pOp = input.readUnsignedByte() / 255f
+                val tiltSens = input.readUnsignedByte() / 255f
+                val smoothing = input.readUnsignedByte() / 255f
+                val scatter = input.readUnsignedByte() / 255f
+                val taper = input.readUnsignedByte() / 255f
+                val angle = input.readUnsignedShort().toFloat()
+                val isEraser = input.readBoolean()
+                brushPalette.add(
+                    BrushConfig(
+                        id = id,
+                        name = name,
+                        category = "Guardado",
+                        nibShape = nibValues[nibOrd],
+                        baseSizePx = baseSize,
+                        opacity = opacity,
+                        hardness = hardness,
+                        spacing = spacing,
+                        pressureSizeSensitivity = pSize,
+                        pressureOpacitySensitivity = pOp,
+                        tiltSensitivity = tiltSens,
+                        smoothing = smoothing,
+                        scatter = scatter,
+                        taper = taper,
+                        nibAngleDeg = angle,
+                        isEraser = isEraser,
+                        isBuiltIn = false
+                    )
+                )
+            }
+
+            val strokeCount = input.readInt()
+            val strokes = ArrayList<DrawingStroke>(strokeCount)
+            repeat(strokeCount) {
+                val layerIdx = input.readUnsignedShort().coerceIn(0, layers.lastIndex)
+                val brushIdx = input.readUnsignedShort().coerceIn(0, (brushPalette.size - 1).coerceAtLeast(0))
+                val colorArgb = input.readInt()
+                val isEraser = input.readBoolean()
+                val timestamp = input.readLong()
+
+                val ptCount = input.readInt()
+                val pts = ArrayList<StrokePoint>(ptCount)
+                var qx = 0
+                var qy = 0
+                repeat(ptCount) {
+                    qx += input.readInt()
+                    qy += input.readInt()
+                    val pressure = input.readUnsignedByte() / 255f
+                    val tilt = (input.readUnsignedByte() / 255f) * (PI / 2.0).toFloat()
+                    val orient = ((input.readUnsignedByte() / 255f) * (2f * PI.toFloat())) - PI.toFloat()
+                    pts.add(
+                        StrokePoint(
+                            x = qx / 4f,
+                            y = qy / 4f,
+                            pressure = pressure,
+                            tilt = tilt,
+                            orientation = orient
+                        )
+                    )
+                }
+                val brush = brushPalette.getOrNull(brushIdx) ?: com.trazo.data.model.BuiltInBrushes.defaults.first()
+                strokes.add(
+                    DrawingStroke(
+                        id = UUID.randomUUID().toString(),
+                        layerId = layers[layerIdx].id,
+                        brush = brush,
+                        colorArgb = colorArgb,
+                        isEraser = isEraser,
+                        points = pts,
+                        timestampMs = timestamp
+                    )
+                )
+            }
+
+            val sourceMetadata = if (version >= 3) readStringMap(input) else emptyMap()
+
             CanvasProjectData(
-                widthPx = fallbackWidth,
-                heightPx = fallbackHeight,
-                backgroundColorArgb = fallbackBackgroundArgb,
-                layers = listOf(DrawingLayer(name = "Capa 1")),
-                strokes = emptyList()
+                widthPx = width,
+                heightPx = height,
+                backgroundColorArgb = bgArgb,
+                layers = layers,
+                strokes = strokes,
+                sourceMetadata = sourceMetadata
             )
         }
-    }
+}
 
     private fun writeStringMap(out: DataOutputStream, values: Map<String, String>) {
         val entries = values.entries.take(1024)

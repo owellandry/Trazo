@@ -13,6 +13,8 @@ import com.trazo.data.model.DrawingLayer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -23,6 +25,8 @@ class ArtworkRepository(
     private val artworkDao: ArtworkDao,
     private val brushDao: BrushDao
 ) {
+    private val saveMutex = Mutex()
+
     private val artworksDir: File
         get() = File(context.filesDir, "artworks").apply { mkdirs() }
 
@@ -99,12 +103,7 @@ class ArtworkRepository(
     }
 
     suspend fun loadProject(entity: ArtworkEntity): CanvasProjectData = withContext(Dispatchers.IO) {
-        CompactStrokeStorage.loadProject(
-            file = File(entity.journalPath),
-            fallbackWidth = entity.widthPx,
-            fallbackHeight = entity.heightPx,
-            fallbackBackgroundArgb = entity.backgroundColorArgb
-        )
+        CompactStrokeStorage.loadProject(File(entity.journalPath))
     }
 
     suspend fun saveProjectAndThumbnail(
@@ -112,33 +111,35 @@ class ArtworkRepository(
         project: CanvasProjectData,
         thumbnailBitmap: Bitmap?
     ) = withContext(Dispatchers.IO) {
-        val existing = artworkDao.getArtworkById(artworkId) ?: return@withContext
-        val journalFile = File(existing.journalPath.ifBlank { File(artworksDir, "$artworkId.trazo.gz").absolutePath })
-        val thumbFile = File(existing.thumbnailPath.ifBlank { File(artworksDir, "$artworkId.thumb.png").absolutePath })
+        saveMutex.withLock {
+            val existing = artworkDao.getArtworkById(artworkId) ?: return@withLock
+            val journalFile = File(existing.journalPath.ifBlank { File(artworksDir, "$artworkId.trazo.gz").absolutePath })
+            val thumbFile = File(existing.thumbnailPath.ifBlank { File(artworksDir, "$artworkId.thumb.png").absolutePath })
 
-        val bytes = CompactStrokeStorage.saveProject(journalFile, project)
+            val bytes = CompactStrokeStorage.saveProject(journalFile, project)
 
-        if (thumbnailBitmap != null && !thumbnailBitmap.isRecycled) {
-            runCatching {
-                val tmpThumb = File(artworksDir, "$artworkId.thumb.tmp.png")
-                FileOutputStream(tmpThumb).use { fos ->
-                    thumbnailBitmap.compress(Bitmap.CompressFormat.PNG, 90, fos)
+            if (thumbnailBitmap != null && !thumbnailBitmap.isRecycled) {
+                runCatching {
+                    val tmpThumb = File(artworksDir, "$artworkId.thumb.tmp.png")
+                    FileOutputStream(tmpThumb).use { fos ->
+                        thumbnailBitmap.compress(Bitmap.CompressFormat.PNG, 90, fos)
+                    }
+                    if (thumbFile.exists()) thumbFile.delete()
+                    tmpThumb.renameTo(thumbFile)
                 }
-                if (thumbFile.exists()) thumbFile.delete()
-                tmpThumb.renameTo(thumbFile)
             }
-        }
 
-        artworkDao.upsertArtwork(
-            existing.copy(
-                backgroundColorArgb = project.backgroundColorArgb,
-                strokeCount = project.strokes.size,
-                storageBytes = bytes,
-                thumbnailPath = thumbFile.absolutePath,
-                journalPath = journalFile.absolutePath,
-                updatedAt = System.currentTimeMillis()
+            artworkDao.upsertArtwork(
+                existing.copy(
+                    backgroundColorArgb = project.backgroundColorArgb,
+                    strokeCount = project.strokes.size,
+                    storageBytes = bytes,
+                    thumbnailPath = thumbFile.absolutePath,
+                    journalPath = journalFile.absolutePath,
+                    updatedAt = System.currentTimeMillis()
+                )
             )
-        )
+        }
     }
 
     suspend fun updateArtworkMetadata(

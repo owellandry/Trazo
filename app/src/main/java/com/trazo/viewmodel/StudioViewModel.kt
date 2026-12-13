@@ -3,6 +3,7 @@ package com.trazo.viewmodel
 import android.app.Application
 import android.graphics.Color
 import android.net.Uri
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.trazo.data.db.ArtworkEntity
@@ -58,6 +59,8 @@ data class GalleryUiState(
 
 data class CanvasSessionState(
     val isLoading: Boolean = false,
+    val loadError: String? = null,
+    val saveError: String? = null,
     val artwork: ArtworkEntity? = null,
     val project: CanvasProjectData? = null,
     val revision: Int = 0,
@@ -154,6 +157,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val redoStack = ArrayDeque<List<DrawingStroke>>()
     private val maxUndoDepth = 50
     private var autoSaveJob: Job? = null
+    private var autoSaveDirtySinceMs: Long? = null
+    private var openArtworkJob: Job? = null
+    private var loadingArtworkId: String? = null
 
     init {
         viewModelScope.launch {
@@ -191,7 +197,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 backgroundColorArgb = backgroundColorArgb,
                 tags = tags
             )
-            openArtwork(entity.id)
             onReady(entity.id)
         }
     }
@@ -240,42 +245,75 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     // Canvas session
     fun openArtwork(artworkId: String) {
-        viewModelScope.launch {
-            _canvasState.update { it.copy(isLoading = true) }
-            val entity = repository.getArtwork(artworkId) ?: return@launch
-            val project = repository.loadProject(entity)
-            undoStack.clear()
-            redoStack.clear()
+        val current = _canvasState.value
+        if (current.artwork?.id == artworkId && current.project != null) return
+        if (loadingArtworkId == artworkId && openArtworkJob?.isActive == true) return
 
-            val defaultColor = if (project.backgroundColorArgb == Color.WHITE || project.backgroundColorArgb == 0xFFF7F2E7.toInt()) {
-                Color.parseColor("#181A22")
-            } else {
-                Color.parseColor("#F3F4F8")
-            }
-
-            val currentBrush = brushes.value.firstOrNull { !it.isEraser } ?: BuiltInBrushes.defaults.first()
-            val mem = MemoryBudgetManager.snapshotTelemetry(
-                nativeWidth = project.widthPx,
-                nativeHeight = project.heightPx,
-                journalSizeBytes = entity.storageBytes
-            )
-
-            _canvasState.update { state ->
-                state.copy(
-                    isLoading = false,
-                    artwork = entity,
-                    project = project,
-                    revision = state.revision + 1,
-                    activeLayerId = (project.layers.lastOrNull { it.isVisible && !it.isLocked }
-                        ?: project.layers.lastOrNull { !it.isLocked }
-                        ?: project.layers.lastOrNull())?.id ?: "",
-                    activeBrush = currentBrush,
-                    activeColorArgb = defaultColor,
-                    isEraserMode = false,
-                    canUndo = false,
-                    canRedo = false,
-                    memoryTelemetry = mem
+        openArtworkJob?.cancel()
+        autoSaveJob?.cancel()
+        autoSaveDirtySinceMs = null
+        loadingArtworkId = artworkId
+        openArtworkJob = viewModelScope.launch {
+            _canvasState.update {
+                it.copy(
+                    isLoading = true,
+                    artwork = null,
+                    project = null,
+                    loadError = null,
+                    saveError = null
                 )
+            }
+            try {
+                val entity = repository.getArtwork(artworkId)
+                    ?: throw IllegalArgumentException("No se encontró la obra")
+                val project = repository.loadProject(entity)
+                undoStack.clear()
+                redoStack.clear()
+
+                val defaultColor = if (project.backgroundColorArgb == Color.WHITE || project.backgroundColorArgb == 0xFFF7F2E7.toInt()) {
+                    Color.parseColor("#181A22")
+                } else {
+                    Color.parseColor("#F3F4F8")
+                }
+
+                val currentBrush = brushes.value.firstOrNull { !it.isEraser } ?: BuiltInBrushes.defaults.first()
+                val mem = MemoryBudgetManager.snapshotTelemetry(
+                    nativeWidth = project.widthPx,
+                    nativeHeight = project.heightPx,
+                    journalSizeBytes = entity.storageBytes
+                )
+
+                _canvasState.update { state ->
+                    state.copy(
+                        isLoading = false,
+                        loadError = null,
+                        artwork = entity,
+                        project = project,
+                        revision = state.revision + 1,
+                        activeLayerId = (project.layers.lastOrNull { it.isVisible && !it.isLocked }
+                            ?: project.layers.lastOrNull { !it.isLocked }
+                            ?: project.layers.lastOrNull())?.id ?: "",
+                        activeBrush = currentBrush,
+                        activeColorArgb = defaultColor,
+                        isEraserMode = false,
+                        canUndo = false,
+                        canRedo = false,
+                        memoryTelemetry = mem
+                    )
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _canvasState.update {
+                    it.copy(
+                        isLoading = false,
+                        artwork = null,
+                        project = null,
+                        loadError = "No se pudo abrir esta obra. El archivo no se modificó."
+                    )
+                }
+            } finally {
+                if (loadingArtworkId == artworkId) loadingArtworkId = null
             }
         }
     }
@@ -463,15 +501,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun scheduleAutoSave() {
+        val now = SystemClock.elapsedRealtime()
+        val dirtySince = autoSaveDirtySinceMs ?: now.also { autoSaveDirtySinceMs = it }
+        val delayMs = minOf(700L, (5_000L - (now - dirtySince)).coerceAtLeast(0L))
         autoSaveJob?.cancel()
         autoSaveJob = viewModelScope.launch {
-            delay(700)
+            delay(delayMs)
+            autoSaveDirtySinceMs = null
             persistCurrentProject(refreshThumbnail = false)
         }
     }
 
     fun saveNow(onSaved: (() -> Unit)? = null) {
         autoSaveJob?.cancel()
+        autoSaveDirtySinceMs = null
         viewModelScope.launch {
             val art = _canvasState.value.artwork
             val proj = _canvasState.value.project
@@ -501,6 +544,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 if (onJournalSaved == null) {
                     repository.saveProjectAndThumbnail(art.id, proj, null)
                 }
+                clearSaveErrorFor(art.id)
                 return
             }
             val thumb = withContext(Dispatchers.Default) {
@@ -508,13 +552,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
             try {
                 repository.saveProjectAndThumbnail(art.id, proj, thumb)
+                clearSaveErrorFor(art.id)
             } finally {
                 if (!thumb.isRecycled) thumb.recycle()
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
-            // A failed thumbnail still leaves the journal write from this save.
+        } catch (failure: Exception) {
+            _canvasState.update { state ->
+                if (state.artwork?.id == art.id) {
+                    state.copy(saveError = "No se pudo guardar la obra: ${failure.localizedMessage ?: "error de almacenamiento"}")
+                } else state
+            }
+        }
+    }
+
+    private fun clearSaveErrorFor(artworkId: String) {
+        _canvasState.update { state ->
+            if (state.artwork?.id == artworkId) state.copy(saveError = null) else state
         }
     }
 
