@@ -83,8 +83,11 @@ object BucketFillEngine {
         val pixels = IntArray(pixelCount.toInt())
         source.getPixels(pixels, 0, width, 0, 0, width, height)
 
-        val startX = (canvasX * pixelScale).roundToInt().coerceIn(0, width - 1)
-        val startY = (canvasY * pixelScale).roundToInt().coerceIn(0, height - 1)
+        val rawX = (canvasX * pixelScale).roundToInt().coerceIn(0, width - 1)
+        val rawY = (canvasY * pixelScale).roundToInt().coerceIn(0, height - 1)
+        val snapped = snapToOpaquePixel(pixels, width, height, rawX, rawY)
+        val startX = snapped.first
+        val startY = snapped.second
         val seed = pixels[startY * width + startX]
         val visited = floodRegion(pixels, width, height, startX, startY, seed)
         if (visited.isEmpty) return null
@@ -276,11 +279,40 @@ object BucketFillEngine {
 
     private fun isContourPixel(pixel: Int, seedArgb: Int): Boolean {
         val alpha = pixel ushr 24
-        // Transparent paper is not part of the stroke. Painting it is what thickened the edge.
-        if (alpha < CONTOUR_ALPHA) return false
-        val seedAlpha = seedArgb ushr 24
-        if (seedAlpha <= ALPHA_TOLERANCE) return true
+        // Only the soft fringe of the stroke. Opaque paper and neighboring fills stay put,
+        // so a second fill cannot paint a halo outside the shape.
+        if (alpha < CONTOUR_ALPHA || alpha >= 250) return false
         return !sameInk(pixel, seedArgb)
+    }
+
+    private fun snapToOpaquePixel(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        x: Int,
+        y: Int
+    ): Pair<Int, Int> {
+        val origin = pixels[y * width + x]
+        if ((origin ushr 24) >= 250) return x to y
+        var bestX = x
+        var bestY = y
+        var bestAlpha = origin ushr 24
+        val reach = 6
+        for (dy in -reach..reach) {
+            val sampleY = y + dy
+            if (sampleY !in 0 until height) continue
+            for (dx in -reach..reach) {
+                val sampleX = x + dx
+                if (sampleX !in 0 until width) continue
+                val alpha = pixels[sampleY * width + sampleX] ushr 24
+                if (alpha > bestAlpha) {
+                    bestAlpha = alpha
+                    bestX = sampleX
+                    bestY = sampleY
+                }
+            }
+        }
+        return bestX to bestY
     }
 
     private fun sameInk(pixel: Int, other: Int): Boolean {
