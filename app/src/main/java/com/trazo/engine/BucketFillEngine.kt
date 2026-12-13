@@ -10,6 +10,7 @@ import android.graphics.RectF
 import java.io.File
 import java.util.BitSet
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -23,6 +24,8 @@ object BucketFillEngine {
     private const val COLOR_TOLERANCE = 66
     private const val ALPHA_TOLERANCE = 24
     private const val FILL_EDGE_OVERLAP_PIXELS = 1
+    private const val MAX_EDGE_OVERLAP_PIXELS = 128
+    private const val FILL_WORK_EDGE = 1024
     private const val MAX_STACK_ENTRIES = 4_000_000
 
     fun createFillBitmap(
@@ -30,7 +33,8 @@ object BucketFillEngine {
         referenceScale: Float,
         canvasX: Float,
         canvasY: Float,
-        fillColorArgb: Int
+        fillColorArgb: Int,
+        outlineWidthNativePx: Float
     ): Bitmap? {
         if (Color.alpha(fillColorArgb) == 0 ||
             reference.isRecycled || reference.width <= 0 || reference.height <= 0 ||
@@ -39,17 +43,60 @@ object BucketFillEngine {
 
         val width = reference.width
         val height = reference.height
+        // Scanline fill cost grows with pixel count. A 1024px working copy is the same
+        // approach used by fast paint-bucket ports (span fill on a reduced buffer), and the
+        // mask is stretched back to the canvas when the layer is drawn.
+        val longest = max(width, height)
+        val workScale = if (longest > FILL_WORK_EDGE) FILL_WORK_EDGE.toFloat() / longest else 1f
+        val work = if (workScale < 0.999f) {
+            Bitmap.createScaledBitmap(
+                reference,
+                max(1, (width * workScale).roundToInt()),
+                max(1, (height * workScale).roundToInt()),
+                true
+            )
+        } else {
+            null
+        }
+        val source = work ?: reference
+        return try {
+            fillSource(
+                source,
+                canvasX,
+                canvasY,
+                referenceScale * workScale,
+                fillColorArgb,
+                outlineWidthNativePx
+            )
+        } finally {
+            if (work != null && !work.isRecycled) work.recycle()
+        }
+    }
+
+    private fun fillSource(
+        source: Bitmap,
+        canvasX: Float,
+        canvasY: Float,
+        pixelScale: Float,
+        fillColorArgb: Int,
+        outlineWidthNativePx: Float
+    ): Bitmap? {
+        val width = source.width
+        val height = source.height
         val pixelCount = width.toLong() * height.toLong()
         if (pixelCount > Int.MAX_VALUE) throw IllegalArgumentException("El lienzo es demasiado grande para rellenarlo")
         val pixels = IntArray(pixelCount.toInt())
-        reference.getPixels(pixels, 0, width, 0, 0, width, height)
+        source.getPixels(pixels, 0, width, 0, 0, width, height)
 
-        val startX = (canvasX * referenceScale).roundToInt().coerceIn(0, width - 1)
-        val startY = (canvasY * referenceScale).roundToInt().coerceIn(0, height - 1)
+        val startX = (canvasX * pixelScale).roundToInt().coerceIn(0, width - 1)
+        val startY = (canvasY * pixelScale).roundToInt().coerceIn(0, height - 1)
         val seed = pixels[startY * width + startX]
         val visited = floodRegion(pixels, width, height, startX, startY, seed)
         if (visited.isEmpty) return null
-        val expanded = expandFillMask(visited, width, height, FILL_EDGE_OVERLAP_PIXELS)
+        val overlapPixels = ceil(outlineWidthNativePx.coerceAtLeast(0f) * pixelScale)
+            .toInt()
+            .coerceIn(FILL_EDGE_OVERLAP_PIXELS, MAX_EDGE_OVERLAP_PIXELS)
+        val expanded = expandFillMask(visited, pixels, width, height, overlapPixels, seed)
 
         for (index in pixels.indices) {
             pixels[index] = if (expanded.get(index)) fillColorArgb else Color.TRANSPARENT
@@ -106,71 +153,85 @@ object BucketFillEngine {
         seedArgb: Int
     ): BitSet {
         val maxEntries = min(pixels.size, MAX_STACK_ENTRIES).coerceAtLeast(2)
-        var stack = IntArray(min(max(1024, width * 2), maxEntries))
+        var stack = IntArray(min(max(1024, width), maxEntries))
         var stackSize = 0
-        val visited = BitSet(pixels.size)
+        val words = LongArray((pixels.size + 63) ushr 6)
+        val seedAlpha = seedArgb ushr 24
+        val seedRed = seedArgb shr 16 and 0xFF
+        val seedGreen = seedArgb shr 8 and 0xFF
+        val seedBlue = seedArgb and 0xFF
 
-        fun matches(x: Int, y: Int): Boolean {
+        fun mark(index: Int) {
+            words[index ushr 6] = words[index ushr 6] or (1L shl (index and 63))
+        }
+
+        fun openPixel(x: Int, y: Int): Boolean {
             val index = y * width + x
-            if (visited.get(index)) return false
+            if ((words[index ushr 6] and (1L shl (index and 63))) != 0L) return false
             val pixel = pixels[index]
-            val seedAlpha = Color.alpha(seedArgb)
-            val pixelAlpha = Color.alpha(pixel)
-            if (abs(pixelAlpha - seedAlpha) > ALPHA_TOLERANCE) return false
-            // Fully transparent and nearly transparent pixels have no meaningful RGB value.
-            // Comparing their alpha keeps antialiased edges soft while separating opaque ink.
+            val pixelAlpha = pixel ushr 24
+            val alphaGap = if (pixelAlpha > seedAlpha) pixelAlpha - seedAlpha else seedAlpha - pixelAlpha
+            if (alphaGap > ALPHA_TOLERANCE) return false
             if (max(pixelAlpha, seedAlpha) <= ALPHA_TOLERANCE) return true
-            val difference = abs(Color.red(pixel) - Color.red(seedArgb)) +
-                abs(Color.green(pixel) - Color.green(seedArgb)) +
-                abs(Color.blue(pixel) - Color.blue(seedArgb))
+            val difference = abs((pixel shr 16 and 0xFF) - seedRed) +
+                abs((pixel shr 8 and 0xFF) - seedGreen) +
+                abs((pixel and 0xFF) - seedBlue)
             return difference <= COLOR_TOLERANCE
         }
 
         fun push(x: Int, y: Int) {
-            if (stackSize + 2 > stack.size) {
+            if (stackSize >= stack.size) {
                 if (stack.size >= maxEntries) {
                     throw IllegalStateException("La zona es demasiado compleja para rellenarla de una vez")
                 }
                 stack = stack.copyOf(min(maxEntries, stack.size * 2))
             }
-            stack[stackSize++] = x
-            stack[stackSize++] = y
+            stack[stackSize++] = (y shl 16) or x
         }
 
         push(startX, startY)
         while (stackSize > 0) {
-            val y = stack[--stackSize]
-            val x = stack[--stackSize]
-            if (!matches(x, y)) continue
+            val packed = stack[--stackSize]
+            val y = packed ushr 16
+            val x = packed and 0xFFFF
+            if (!openPixel(x, y)) continue
 
             var left = x
-            while (left > 0 && matches(left - 1, y)) left--
+            while (left > 0 && openPixel(left - 1, y)) left--
             var right = x
-            while (right < width - 1 && matches(right + 1, y)) right++
+            while (right < width - 1 && openPixel(right + 1, y)) right++
 
+            val row = y * width
             for (fillX in left..right) {
-                val index = y * width + fillX
-                visited.set(index)
+                mark(row + fillX)
             }
 
             val adjacentLeft = max(0, left - 1)
             val adjacentRight = min(width - 1, right + 1)
-            for (adjacentY in intArrayOf(y - 1, y + 1)) {
-                if (adjacentY !in 0 until height) continue
-                var scanX = adjacentLeft
-                while (scanX <= adjacentRight) {
-                    if (matches(scanX, adjacentY)) {
-                        push(scanX, adjacentY)
-                        do {
-                            scanX++
-                        } while (scanX <= adjacentRight && matches(scanX, adjacentY))
-                    } else {
-                        scanX++
-                    }
-                }
+            if (y > 0) queueSpan(adjacentLeft, adjacentRight, y - 1, ::openPixel, ::push)
+            if (y < height - 1) queueSpan(adjacentLeft, adjacentRight, y + 1, ::openPixel, ::push)
+        }
+        return BitSet.valueOf(words)
+    }
+
+    private inline fun queueSpan(
+        left: Int,
+        right: Int,
+        y: Int,
+        openPixel: (Int, Int) -> Boolean,
+        push: (Int, Int) -> Unit
+    ) {
+        var scanX = left
+        while (scanX <= right) {
+            if (openPixel(scanX, y)) {
+                push(scanX, y)
+                do {
+                    scanX++
+                } while (scanX <= right && openPixel(scanX, y))
+            } else {
+                scanX++
             }
         }
-        return visited
     }
 
     /**
@@ -178,7 +239,14 @@ object BucketFillEngine {
      * drawing layer, so this small overlap closes transparent hairline seams without
      * changing the visible outline.
      */
-    private fun expandFillMask(region: BitSet, width: Int, height: Int, radius: Int): BitSet {
+    private fun expandFillMask(
+        region: BitSet,
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        radius: Int,
+        seedArgb: Int
+    ): BitSet {
         if (radius <= 0) return region
         val expanded = region.clone() as BitSet
         var spanStart = region.nextSetBit(0)
@@ -199,6 +267,28 @@ object BucketFillEngine {
             }
             spanStart = region.nextSetBit(spanEndExclusive)
         }
+
+        // Keep the bleed only under visible contour pixels. This makes the fill cover the
+        // whole antialiased stroke footprint without growing a colored halo into the paper.
+        val added = expanded.clone() as BitSet
+        added.andNot(region)
+        var index = added.nextSetBit(0)
+        while (index >= 0) {
+            if (!isContourPixel(pixels[index], seedArgb)) expanded.clear(index)
+            index = added.nextSetBit(index + 1)
+        }
         return expanded
+    }
+
+    private fun isContourPixel(pixel: Int, seedArgb: Int): Boolean {
+        val alpha = pixel ushr 24
+        val seedAlpha = seedArgb ushr 24
+        if (seedAlpha <= ALPHA_TOLERANCE) return alpha > 0
+        val alphaDifference = abs(alpha - seedAlpha)
+        if (alphaDifference > ALPHA_TOLERANCE) return true
+        val difference = abs((pixel shr 16 and 0xFF) - (seedArgb shr 16 and 0xFF)) +
+            abs((pixel shr 8 and 0xFF) - (seedArgb shr 8 and 0xFF)) +
+            abs((pixel and 0xFF) - (seedArgb and 0xFF))
+        return difference > COLOR_TOLERANCE
     }
 }

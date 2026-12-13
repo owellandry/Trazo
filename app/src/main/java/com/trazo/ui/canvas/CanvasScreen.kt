@@ -450,36 +450,35 @@ fun CanvasScreen(
                                         .pointerInput(state.activeColorArgb, isTabletWorkspace, state.isFillingBucket) {
                                             awaitEachGesture {
                                                 val down = awaitFirstDown(requireUnconsumed = false)
-                                                var releasedBeforeThreshold = false
-                                                var movedBeforeThreshold = false
+                                                var releasedWithoutDrag = false
                                                 var latestPosition = down.position
-                                                val releasedEarly = withTimeoutOrNull(2_000L) {
+                                                val holdForBucketMs = 260L
+                                                val stillHolding = withTimeoutOrNull(holdForBucketMs) {
                                                     while (true) {
                                                         val event = awaitPointerEvent()
                                                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                                         latestPosition = change.position
                                                         if (!change.pressed) {
-                                                            releasedBeforeThreshold = true
+                                                            releasedWithoutDrag = true
                                                             break
                                                         }
+                                                        // Dragging off the disc starts the bucket at once.
+                                                        // A tap that stays put still opens the color panel.
                                                         if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
-                                                            movedBeforeThreshold = true
+                                                            break
                                                         }
                                                     }
-                                                    true
                                                 }
 
-                                                if (releasedEarly != null) {
-                                                    if (releasedBeforeThreshold && !movedBeforeThreshold && !state.isFillingBucket) {
-                                                        if (isTabletWorkspace) {
-                                                            tabletDockVisible = true
-                                                            tabletDockTab = TabletDockTab.COLOR
+                                                if (releasedWithoutDrag && !state.isFillingBucket) {
+                                                    if (isTabletWorkspace) {
+                                                        tabletDockVisible = true
+                                                        tabletDockTab = TabletDockTab.COLOR
+                                                    } else {
+                                                        activePopover = if (activePopover == ActiveCanvasPopover.COLOR) {
+                                                            ActiveCanvasPopover.NONE
                                                         } else {
-                                                            activePopover = if (activePopover == ActiveCanvasPopover.COLOR) {
-                                                                ActiveCanvasPopover.NONE
-                                                            } else {
-                                                                ActiveCanvasPopover.COLOR
-                                                            }
+                                                            ActiveCanvasPopover.COLOR
                                                         }
                                                     }
                                                     return@awaitEachGesture

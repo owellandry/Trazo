@@ -405,8 +405,9 @@ object BrushStrokeRenderer {
             brush.pressureOpacitySensitivity * (0.15f + 0.85f * avgPressure)
         val strokeOpacity = (brush.opacity * opFromP).coerceIn(0.02f, 1.0f)
         val strokeAlpha = (strokeOpacity * 255f).toInt().coerceIn(2, 255)
-
-        val useAlphaLayer = !isEraser && strokeAlpha < 254
+        // A uniform translucent layer shifts the ink against the checkerboard
+        // (for example #353333 reads as #333232). Opaque brushes keep their exact color.
+        val useAlphaLayer = !isEraser && brush.opacity < 0.995f && strokeAlpha < 254
         var savedLayer = -1
         if (isEraser) {
             if (strokeAlpha < 254) {
