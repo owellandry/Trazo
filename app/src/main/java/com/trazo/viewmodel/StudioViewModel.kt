@@ -479,7 +479,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
                 mergedMask = withContext(Dispatchers.Default) {
-                    BucketFillEngine.mergeFillMasks(existingFillLayer?.rasterImagePath, requireNotNull(mask))
+                    val recoloredExisting = BucketFillEngine.recolorExistingFillMask(
+                        existingPath = existingFillLayer?.rasterImagePath,
+                        fill = requireNotNull(fillResult),
+                        fillColorArgb = colorArgb
+                    )
+                    recoloredExisting ?: BucketFillEngine.mergeFillMasks(
+                        existingFillLayer?.rasterImagePath,
+                        requireNotNull(mask)
+                    )
                 }
                 val rasterPath = repository.saveBucketFillBitmap(artwork.id, requireNotNull(mergedMask))
 

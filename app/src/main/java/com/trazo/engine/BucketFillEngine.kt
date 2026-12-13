@@ -32,9 +32,9 @@ object BucketFillEngine {
     /** Flooded pixels plus the source color, used to recolor vector ink under a filled area. */
     class FillResult(
         val mask: Bitmap,
-        private val region: BitSet,
-        private val width: Int,
-        private val height: Int,
+        internal val region: BitSet,
+        internal val width: Int,
+        internal val height: Int,
         private val pixelScale: Float,
         val seedArgb: Int,
         val tapWasOpaque: Boolean
@@ -150,9 +150,14 @@ object BucketFillEngine {
         val seed = pixels[startY * width + startX]
         val visited = floodRegion(pixels, width, height, startX, startY, seed)
         if (visited.isEmpty) return null
-        // Tuck the fill under the soft edge of the stroke. Empty paper is never painted,
-        // so filling the same area again cannot grow the outline.
-        val expanded = expandFillMask(visited, pixels, width, height, FILL_EDGE_OVERLAP_PIXELS, seed)
+        // New fills tuck under the soft stroke edge to prevent seams. Recoloring an opaque
+        // component uses only its existing coverage; expanding it would increase edge alpha
+        // and make the outline appear thicker on the first repaint.
+        val expanded = if (tapWasOpaque) {
+            visited
+        } else {
+            expandFillMask(visited, pixels, width, height, FILL_EDGE_OVERLAP_PIXELS, seed)
+        }
 
         for (index in pixels.indices) {
             pixels[index] = if (expanded.get(index)) fillColorArgb else Color.TRANSPARENT
@@ -163,6 +168,55 @@ object BucketFillEngine {
             mask.setPixels(pixels, 0, width, 0, 0, width, height)
         }
         return FillResult(mask, visited, width, height, pixelScale, seed, tapWasOpaque)
+    }
+
+    /**
+     * Recolors pixels already present in a bucket-fill layer, preserving every alpha value
+     * and the layer's exact footprint. This keeps repeated fills visually idempotent.
+     */
+    fun recolorExistingFillMask(
+        existingPath: String?,
+        fill: FillResult,
+        fillColorArgb: Int
+    ): Bitmap? {
+        if (existingPath.isNullOrBlank() || !fill.tapWasOpaque) return null
+        val decoded = BitmapFactory.decodeFile(
+            File(existingPath).absolutePath,
+            BitmapFactory.Options().apply { inMutable = true }
+        ) ?: return null
+
+        val working = if (decoded.width == fill.width && decoded.height == fill.height) {
+            decoded
+        } else {
+            try {
+                Bitmap.createScaledBitmap(decoded, fill.width, fill.height, true).also {
+                    it.density = Bitmap.DENSITY_NONE
+                }
+            } finally {
+                decoded.recycle()
+            }
+        }
+        working.density = Bitmap.DENSITY_NONE
+
+        val pixels = IntArray(fill.width * fill.height)
+        working.getPixels(pixels, 0, fill.width, 0, 0, fill.width, fill.height)
+        val replacementRgb = fillColorArgb and 0x00FFFFFF
+        var matched = false
+        var index = fill.region.nextSetBit(0)
+        while (index >= 0) {
+            val pixel = pixels[index]
+            if ((pixel ushr 24) > 0 && sameRgb(pixel, fill.seedArgb)) {
+                pixels[index] = (pixel and -0x1000000) or replacementRgb
+                matched = true
+            }
+            index = fill.region.nextSetBit(index + 1)
+        }
+        if (!matched) {
+            working.recycle()
+            return null
+        }
+        working.setPixels(pixels, 0, fill.width, 0, 0, fill.width, fill.height)
+        return working
     }
 
     fun mergeFillMasks(existingPath: String?, addedMask: Bitmap): Bitmap {
