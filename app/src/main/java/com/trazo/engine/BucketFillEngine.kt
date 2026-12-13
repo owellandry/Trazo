@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import com.trazo.data.model.DrawingStroke
 import java.io.File
 import java.util.BitSet
 import kotlin.math.abs
@@ -26,6 +27,55 @@ object BucketFillEngine {
     private const val CONTOUR_ALPHA = 8
     private const val FILL_WORK_EDGE = 2048
     private const val MAX_STACK_ENTRIES = 4_000_000
+    private const val STROKE_COVERAGE_PERCENT = 90
+
+    /** Flooded pixels plus the source color, used to recolor vector ink under a filled area. */
+    class FillResult(
+        val mask: Bitmap,
+        private val region: BitSet,
+        private val width: Int,
+        private val height: Int,
+        private val pixelScale: Float,
+        val seedArgb: Int,
+        val tapWasOpaque: Boolean
+    ) {
+        fun contains(canvasX: Float, canvasY: Float): Boolean {
+            val cx = (canvasX * pixelScale).roundToInt()
+            val cy = (canvasY * pixelScale).roundToInt()
+            for (dy in -1..1) {
+                val y = cy + dy
+                if (y !in 0 until height) continue
+                for (dx in -1..1) {
+                    val x = cx + dx
+                    if (x in 0 until width && region.get(y * width + x)) return true
+                }
+            }
+            return false
+        }
+    }
+
+    /** Finds same-color strokes almost entirely covered by an already opaque flooded component. */
+    fun findStrokesInRegion(
+        strokes: List<DrawingStroke>,
+        eligibleLayerIds: Set<String>,
+        fill: FillResult
+    ): Set<String> {
+        if (!fill.tapWasOpaque) return emptySet()
+        val ids = HashSet<String>()
+        for (stroke in strokes) {
+            if (stroke.layerId !in eligibleLayerIds || stroke.isEraser || stroke.brush.isEraser ||
+                stroke.points.isEmpty() || !sameRgb(stroke.colorArgb, fill.seedArgb)
+            ) continue
+
+            var inside = 0
+            for (point in stroke.points) if (fill.contains(point.x, point.y)) inside++
+            if (inside * 100 >= stroke.points.size * STROKE_COVERAGE_PERCENT) ids.add(stroke.id)
+        }
+        return ids
+    }
+
+    private fun sameRgb(a: Int, b: Int): Boolean =
+        (a and 0x00FFFFFF) == (b and 0x00FFFFFF)
 
     fun createFillBitmap(
         reference: Bitmap,
@@ -33,7 +83,15 @@ object BucketFillEngine {
         canvasX: Float,
         canvasY: Float,
         fillColorArgb: Int
-    ): Bitmap? {
+    ): Bitmap? = createFill(reference, referenceScale, canvasX, canvasY, fillColorArgb)?.mask
+
+    fun createFill(
+        reference: Bitmap,
+        referenceScale: Float,
+        canvasX: Float,
+        canvasY: Float,
+        fillColorArgb: Int
+    ): FillResult? {
         if (Color.alpha(fillColorArgb) == 0 ||
             reference.isRecycled || reference.width <= 0 || reference.height <= 0 ||
             !referenceScale.isFinite() || referenceScale <= 0f
@@ -75,7 +133,7 @@ object BucketFillEngine {
         canvasY: Float,
         pixelScale: Float,
         fillColorArgb: Int
-    ): Bitmap? {
+    ): FillResult? {
         val width = source.width
         val height = source.height
         val pixelCount = width.toLong() * height.toLong()
@@ -85,6 +143,7 @@ object BucketFillEngine {
 
         val rawX = (canvasX * pixelScale).roundToInt().coerceIn(0, width - 1)
         val rawY = (canvasY * pixelScale).roundToInt().coerceIn(0, height - 1)
+        val tapWasOpaque = (pixels[rawY * width + rawX] ushr 24) > ALPHA_TOLERANCE
         val snapped = snapToOpaquePixel(pixels, width, height, rawX, rawY)
         val startX = snapped.first
         val startY = snapped.second
@@ -99,10 +158,11 @@ object BucketFillEngine {
             pixels[index] = if (expanded.get(index)) fillColorArgb else Color.TRANSPARENT
         }
 
-        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { mask ->
+        val mask = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { mask ->
             mask.density = Bitmap.DENSITY_NONE
             mask.setPixels(pixels, 0, width, 0, 0, width, height)
         }
+        return FillResult(mask, visited, width, height, pixelScale, seed, tapWasOpaque)
     }
 
     fun mergeFillMasks(existingPath: String?, addedMask: Bitmap): Bitmap {

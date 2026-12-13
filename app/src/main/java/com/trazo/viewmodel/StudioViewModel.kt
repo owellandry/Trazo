@@ -432,8 +432,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             var mask: Bitmap? = null
             var mergedMask: Bitmap? = null
             try {
-                mask = withContext(Dispatchers.Default) {
-                    BucketFillEngine.createFillBitmap(
+                val fillResult = withContext(Dispatchers.Default) {
+                    BucketFillEngine.createFill(
                         reference = referenceBitmap,
                         referenceScale = referenceScale,
                         canvasX = canvasX,
@@ -441,6 +441,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         fillColorArgb = colorArgb
                     )
                 }
+                mask = fillResult?.mask
                 if (mask == null) {
                     _canvasState.update {
                         if (it.artwork?.id == artwork.id) {
@@ -459,6 +460,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val existingFillLayer = currentProject.layers.firstOrNull { layer ->
                     layer.sourceType == "bucket_fill" &&
                         layer.sourceMetadata["targetLayerId"] == targetLayer.id
+                }
+                val recolorStrokeIds = withContext(Dispatchers.Default) {
+                    BucketFillEngine.findStrokesInRegion(
+                        strokes = currentProject.strokes,
+                        eligibleLayerIds = currentProject.layers
+                            .filter { it.isVisible && !it.isLocked }
+                            .mapTo(HashSet()) { it.id },
+                        fill = requireNotNull(fillResult)
+                    )
                 }
                 if (existingFillLayer == null && currentProject.layers.size >= 16) {
                     _canvasState.update {
@@ -496,7 +506,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 pushUndoSnapshot(latestProject)
-                val updatedProject = latestProject.copy(layers = updatedLayers)
+                val updatedStrokes = if (recolorStrokeIds.isEmpty()) {
+                    latestProject.strokes
+                } else {
+                    latestProject.strokes.map { stroke ->
+                        if (stroke.id in recolorStrokeIds) stroke.copy(colorArgb = colorArgb) else stroke
+                    }
+                }
+                val updatedProject = latestProject.copy(layers = updatedLayers, strokes = updatedStrokes)
                 _canvasState.update {
                     if (it.artwork?.id == artwork.id) {
                         it.copy(

@@ -381,7 +381,9 @@ class SPenCanvasView(context: Context) : View(context) {
         }
         if (project.strokes.size < previous.strokes.size || project.strokes.size < bakedStrokeCount) return false
         for (index in previous.strokes.indices) {
-            if (previous.strokes[index].id != project.strokes[index].id) return false
+            val before = previous.strokes[index]
+            val after = project.strokes[index]
+            if (before.id != after.id || before.colorArgb != after.colorArgb) return false
         }
         return true
     }
