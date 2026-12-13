@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import java.io.File
+import java.util.BitSet
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -15,18 +16,17 @@ import kotlin.math.roundToInt
 
 /**
  * Creates a transparent raster layer for a contiguous region in the rendered document.
- * The reference render is composited over an opaque matte so transparent canvas pixels can
- * also be marked as visited without allocating a second full-size visited bitmap.
+ * Original alpha is retained while detecting boundaries so white strokes on a transparent
+ * canvas cannot become indistinguishable from the white matte used to display transparency.
  */
 object BucketFillEngine {
     private const val COLOR_TOLERANCE = 66
+    private const val ALPHA_TOLERANCE = 24
     private const val MAX_STACK_ENTRIES = 4_000_000
-    private const val VISITED_ALPHA = 254
 
     fun createFillBitmap(
         reference: Bitmap,
         referenceScale: Float,
-        backgroundColorArgb: Int,
         canvasX: Float,
         canvasY: Float,
         fillColorArgb: Int
@@ -43,19 +43,14 @@ object BucketFillEngine {
         val pixels = IntArray(pixelCount.toInt())
         reference.getPixels(pixels, 0, width, 0, 0, width, height)
 
-        val opaqueBackground = opaqueBackground(backgroundColorArgb)
-        for (index in pixels.indices) {
-            pixels[index] = compositeOverBackground(pixels[index], opaqueBackground)
-        }
-
         val startX = (canvasX * referenceScale).roundToInt().coerceIn(0, width - 1)
         val startY = (canvasY * referenceScale).roundToInt().coerceIn(0, height - 1)
         val seed = pixels[startY * width + startX]
-        val filledPixels = floodRegion(pixels, width, height, startX, startY, seed)
-        if (filledPixels == 0) return null
+        val visited = floodRegion(pixels, width, height, startX, startY, seed)
+        if (visited.isEmpty) return null
 
         for (index in pixels.indices) {
-            pixels[index] = if (Color.alpha(pixels[index]) == VISITED_ALPHA) fillColorArgb else Color.TRANSPARENT
+            pixels[index] = if (visited.get(index)) fillColorArgb else Color.TRANSPARENT
         }
 
         return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { mask ->
@@ -107,16 +102,22 @@ object BucketFillEngine {
         startX: Int,
         startY: Int,
         seedArgb: Int
-    ): Int {
+    ): BitSet {
         val maxEntries = min(pixels.size, MAX_STACK_ENTRIES).coerceAtLeast(2)
         var stack = IntArray(min(max(1024, width * 2), maxEntries))
         var stackSize = 0
-        var filledCount = 0
+        val visited = BitSet(pixels.size)
 
         fun matches(x: Int, y: Int): Boolean {
             val index = y * width + x
+            if (visited.get(index)) return false
             val pixel = pixels[index]
-            if (Color.alpha(pixel) != 255) return false
+            val seedAlpha = Color.alpha(seedArgb)
+            val pixelAlpha = Color.alpha(pixel)
+            if (abs(pixelAlpha - seedAlpha) > ALPHA_TOLERANCE) return false
+            // Fully transparent and nearly transparent pixels have no meaningful RGB value.
+            // Comparing their alpha keeps antialiased edges soft while separating opaque ink.
+            if (max(pixelAlpha, seedAlpha) <= ALPHA_TOLERANCE) return true
             val difference = abs(Color.red(pixel) - Color.red(seedArgb)) +
                 abs(Color.green(pixel) - Color.green(seedArgb)) +
                 abs(Color.blue(pixel) - Color.blue(seedArgb))
@@ -147,9 +148,7 @@ object BucketFillEngine {
 
             for (fillX in left..right) {
                 val index = y * width + fillX
-                val original = pixels[index]
-                pixels[index] = Color.argb(VISITED_ALPHA, Color.red(original), Color.green(original), Color.blue(original))
-                filledCount++
+                visited.set(index)
             }
 
             val adjacentLeft = max(0, left - 1)
@@ -169,24 +168,6 @@ object BucketFillEngine {
                 }
             }
         }
-        return filledCount
-    }
-
-    private fun opaqueBackground(backgroundArgb: Int): Int {
-        val alpha = Color.alpha(backgroundArgb) / 255f
-        val inverseAlpha = 1f - alpha
-        val red = (Color.red(backgroundArgb) * alpha + 255f * inverseAlpha).roundToInt()
-        val green = (Color.green(backgroundArgb) * alpha + 255f * inverseAlpha).roundToInt()
-        val blue = (Color.blue(backgroundArgb) * alpha + 255f * inverseAlpha).roundToInt()
-        return Color.rgb(red, green, blue)
-    }
-
-    private fun compositeOverBackground(pixel: Int, backgroundArgb: Int): Int {
-        val alpha = Color.alpha(pixel) / 255f
-        val inverseAlpha = 1f - alpha
-        val red = (Color.red(pixel) * alpha + Color.red(backgroundArgb) * inverseAlpha).roundToInt()
-        val green = (Color.green(pixel) * alpha + Color.green(backgroundArgb) * inverseAlpha).roundToInt()
-        val blue = (Color.blue(pixel) * alpha + Color.blue(backgroundArgb) * inverseAlpha).roundToInt()
-        return Color.rgb(red, green, blue)
+        return visited
     }
 }

@@ -437,7 +437,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     BucketFillEngine.createFillBitmap(
                         reference = referenceBitmap,
                         referenceScale = referenceScale,
-                        backgroundColorArgb = project.backgroundColorArgb,
                         canvasX = canvasX,
                         canvasY = canvasY,
                         fillColorArgb = colorArgb

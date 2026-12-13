@@ -452,17 +452,18 @@ fun CanvasScreen(
                                                 val down = awaitFirstDown(requireUnconsumed = false)
                                                 var releasedBeforeThreshold = false
                                                 var movedBeforeThreshold = false
+                                                var latestPosition = down.position
                                                 val releasedEarly = withTimeoutOrNull(2_000L) {
                                                     while (true) {
                                                         val event = awaitPointerEvent()
                                                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                        latestPosition = change.position
                                                         if (!change.pressed) {
                                                             releasedBeforeThreshold = true
                                                             break
                                                         }
                                                         if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
                                                             movedBeforeThreshold = true
-                                                            break
                                                         }
                                                     }
                                                     true
@@ -489,7 +490,7 @@ fun CanvasScreen(
                                                 isBucketDragging = true
                                                 colorOrbCoordinates?.let { orb ->
                                                     rootCoordinates?.let { root ->
-                                                        bucketDragPosition = root.localPositionOf(orb, down.position)
+                                                        bucketDragPosition = root.localPositionOf(orb, latestPosition)
                                                     }
                                                 }
                                                 var releasePositionOnScreen: Offset? = null
