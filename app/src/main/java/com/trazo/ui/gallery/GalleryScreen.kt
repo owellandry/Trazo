@@ -97,6 +97,7 @@ import com.trazo.ui.components.StudioSectionHeader
 import com.trazo.ui.components.StudioToolIconButton
 import com.trazo.ui.components.TrazoBrandEmblem
 import com.trazo.ui.theme.InkMuted
+import com.trazo.ui.theme.OnStudioAccent
 import com.trazo.ui.theme.InkPrimary
 import com.trazo.ui.theme.InkSecondary
 import com.trazo.ui.theme.StudioAccent
@@ -145,21 +146,6 @@ fun GalleryScreen(
             .fillMaxSize()
             .background(StudioVoid)
     ) {
-        // Subtle atmospheric drafting-desk glow behind the gallery
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        StudioAccent.copy(alpha = 0.08f),
-                        StylusTeal.copy(alpha = 0.03f),
-                        Color.Transparent
-                    ),
-                    center = Offset(size.width * 0.15f, size.height * 0.06f),
-                    radius = size.maxDimension * 0.72f
-                )
-            )
-        }
-
         val isTablet = maxWidth >= 680.dp
 
         if (isTablet) {
@@ -170,11 +156,7 @@ fun GalleryScreen(
                     modifier = Modifier
                         .width(256.dp)
                         .fillMaxHeight()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color(0xFF1D1E24), Color(0xFF15161A))
-                            )
-                        )
+                        .background(StudioSurface)
                         .statusBarsPadding()
                         .navigationBarsPadding()
                         .verticalScroll(rememberScrollState())
@@ -186,8 +168,8 @@ fun GalleryScreen(
                     ) {
                         TrazoBrandEmblem(modifier = Modifier.size(32.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text("Trazo Studio", style = MaterialTheme.typography.titleLarge, color = InkPrimary)
-                            Text("TABLET PRO", style = MaterialTheme.typography.labelSmall, color = StylusTeal)
+                            Text("Trazo", style = MaterialTheme.typography.titleLarge, color = InkPrimary)
+                            Text("Estudio", style = MaterialTheme.typography.labelSmall, color = InkMuted)
                         }
                     }
 
@@ -412,11 +394,7 @@ fun GalleryScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color(0xFF1D1E24), Color(0xFF16171C))
-                            )
-                        )
+                        .background(StudioSurface)
                         .statusBarsPadding()
                 ) {
                     Row(
@@ -434,11 +412,6 @@ fun GalleryScreen(
                             TrazoBrandEmblem(modifier = Modifier.size(30.dp))
                             Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
                                 Text("Trazo", style = MaterialTheme.typography.titleLarge, color = InkPrimary)
-                                Text(
-                                    text = "STUDIO · S-PEN",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = StylusTeal.copy(alpha = 0.85f)
-                                )
                             }
                         }
 
@@ -706,29 +679,12 @@ fun StudioPrimaryGradientButton(
     compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(if (compact) 10.dp else 12.dp)
+    val shape = RoundedCornerShape(if (compact) 8.dp else 10.dp)
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .shadow(
-                elevation = if (compact) 6.dp else 10.dp,
-                shape = shape,
-                ambientColor = StudioAccent.copy(alpha = 0.45f),
-                spotColor = StudioAccent.copy(alpha = 0.55f)
-            )
             .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(Color(0xFF4BA8FF), Color(0xFF217CE6))
-                )
-            )
-            .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.35f), Color.White.copy(alpha = 0.05f))
-                ),
-                shape = shape
-            )
+            .background(StudioAccent)
             .clickable(onClick = onClick)
             .padding(
                 horizontal = if (compact) 13.dp else 16.dp,
@@ -737,10 +693,10 @@ fun StudioPrimaryGradientButton(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(if (compact) 16.dp else 18.dp))
-            Text(text, style = MaterialTheme.typography.labelLarge, color = Color.White)
+            Icon(icon, contentDescription = null, tint = OnStudioAccent, modifier = Modifier.size(if (compact) 16.dp else 18.dp))
+            Text(text, style = MaterialTheme.typography.labelLarge, color = OnStudioAccent)
         }
     }
 }
@@ -1057,21 +1013,9 @@ private fun PortfolioArtworkItem(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(0.95f)
-                .shadow(
-                    elevation = 2.dp,
-                    shape = frameShape,
-                    ambientColor = Color.Black.copy(alpha = 0.45f),
-                    spotColor = Color.Black.copy(alpha = 0.55f)
-                )
                 .clip(frameShape)
                 .background(StudioCanvasBackdrop)
-                .border(
-                    width = 1.dp,
-                    brush = Brush.verticalGradient(
-                        listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.04f))
-                    ),
-                    shape = frameShape
-                )
+                .border(1.dp, StudioBorder, frameShape)
                 .clickable(onClick = onOpen)
         ) {
             val isTransparent = ((artwork.backgroundColorArgb ushr 24) and 0xFF) == 0
@@ -1287,20 +1231,10 @@ fun VisualFormatPresetCard(
         modifier = modifier
             .width(124.dp)
             .clip(shape)
-            .background(
-                if (selected) {
-                    Brush.verticalGradient(listOf(StudioAccentSoft.copy(alpha = 0.85f), Color(0xFF162538)))
-                } else {
-                    Brush.verticalGradient(listOf(Color(0xFF22232B), Color(0xFF18191F)))
-                }
-            )
+            .background(if (selected) StudioAccentSoft else StudioSurfaceElevated)
             .border(
-                width = if (selected) 1.5.dp else 1.dp,
-                brush = if (selected) {
-                    Brush.verticalGradient(listOf(StudioAccent, StudioAccent.copy(alpha = 0.5f)))
-                } else {
-                    Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.12f), Color.White.copy(alpha = 0.03f)))
-                },
+                width = 1.dp,
+                color = if (selected) StudioAccent else StudioBorder,
                 shape = shape
             )
             .clickable(onClick = onClick)

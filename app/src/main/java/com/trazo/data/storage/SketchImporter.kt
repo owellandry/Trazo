@@ -79,8 +79,8 @@ data class ParsedSketchMeta(
  * Supported inputs (via Play-compliant Android Storage Access Framework):
  * 1. Native Sony Sketch `.sktz` & `.sketch` layered ZIP containers:
  *    - Parses `meta.json`, `edit_info.json`, `sketch.xml`, `settings.xml`
- *    - Extracts every raster layer from `layers/` (or `Layers/`, `layer_*.png`, etc.) in natural numeric order
- *    - Preserves per-layer visibility, opacity, canvas dimensions, and transparency
+ *    - Extracts raster layers from `layers/` and uses `sketch.xml` for their native order and transforms
+ *    - Preserves visibility, opacity, blend/lock/effect flags, source attributes, canvas and background
  *    - Falls back to `thumbnail.jpg` / `preview.png` if no separate layer PNGs exist
  * 2. Bulk `.zip` backup archives containing multiple `.sktz`/`.sketch` files, unpacked project folders,
  *    or exported PNG/JPG/WebP drawings.
@@ -426,6 +426,8 @@ object SketchImporter {
         val rawW = meta.widthPx?.takeIf { it in 64..16384 } ?: firstDims?.first ?: 2048
         val rawH = meta.heightPx?.takeIf { it in 64..16384 } ?: firstDims?.second ?: 2048
         val (canvasW, canvasH) = clampCanvasDimensions(rawW, rawH)
+        val coordinateScaleX = canvasW.toFloat() / rawW
+        val coordinateScaleY = canvasH.toFloat() / rawH
 
         val artworkId = UUID.randomUUID().toString()
         val destLayersDir = repository.rasterLayersDirFor(artworkId)
@@ -467,11 +469,11 @@ object SketchImporter {
                 ).any { it != null }
                 val rasterTransform = if (hasTransform) {
                     RasterLayerTransform(
-                        x = matchedMeta?.x ?: 0f,
-                        y = matchedMeta?.y ?: 0f,
+                        x = (matchedMeta?.x ?: 0f) * coordinateScaleX,
+                        y = (matchedMeta?.y ?: 0f) * coordinateScaleY,
                         widthPx = matchedMeta?.widthPx ?: sourceDims?.first ?: 0,
                         heightPx = matchedMeta?.heightPx ?: sourceDims?.second ?: 0,
-                        scale = matchedMeta?.scale ?: 1f,
+                        scale = (matchedMeta?.scale ?: 1f) * coordinateScaleX,
                         rotationDeg = matchedMeta?.rotationDeg ?: 0f
                     )
                 } else null
@@ -601,6 +603,7 @@ object SketchImporter {
         var heightPx: Int? = null
         var bgArgb: Int? = null
         val layersMeta = mutableListOf<ParsedLayerMeta>()
+        val sourceMetadata = linkedMapOf<String, String>()
 
         // 1. Parse JSON metadata (`meta.json`, `edit_info.json`)
         listOf("meta.json", "edit_info.json").forEach { fileName ->
@@ -608,6 +611,7 @@ object SketchImporter {
             if (f.exists() && f.isFile && f.length() in 2..1_000_000L) {
                 runCatching {
                     val json = JSONObject(f.readText(Charsets.UTF_8))
+                    putJsonMetadata(sourceMetadata, "sktz.$fileName", json)
                     if (title.isNullOrBlank()) {
                         title = json.optString("title").ifBlank {
                             json.optString("name").ifBlank { json.optString("projectName") }
@@ -635,14 +639,31 @@ object SketchImporter {
                                 else -> 1.0
                             }
                             val normalizedOp = if (rawOp > 1.0) (rawOp / 255.0).toFloat() else rawOp.toFloat()
+                            val layerAttrs = jsonObjectMetadata(obj)
+                            val layerVisible = jsonBoolean(obj, "visible", jsonBoolean(obj, "isVisible", true))
                             layersMeta.add(
                                 ParsedLayerMeta(
                                     fileKey = obj.optString("file").ifBlank {
                                         obj.optString("src").ifBlank { obj.optString("id") }
                                     }.ifBlank { null },
                                     name = obj.optString("name").ifBlank { null },
-                                    isVisible = obj.optBoolean("visible", obj.optBoolean("isVisible", true)),
-                                    opacity = normalizedOp.coerceIn(0f, 1f)
+                                    isVisible = layerVisible,
+                                    opacity = normalizedOp.coerceIn(0f, 1f),
+                                    sourceType = obj.optString("type").ifBlank { null },
+                                    x = jsonFloat(obj, "x"),
+                                    y = jsonFloat(obj, "y"),
+                                    widthPx = jsonFloat(obj, "width")?.toInt(),
+                                    heightPx = jsonFloat(obj, "height")?.toInt(),
+                                    scale = jsonFloat(obj, "scale"),
+                                    rotationDeg = jsonFloat(obj, "rotation") ?: jsonFloat(obj, "rotationDeg"),
+                                    blendMode = obj.optString("blend_mode", obj.optString("blendMode", "normal")),
+                                    isLocked = jsonBoolean(obj, "locked", jsonBoolean(obj, "isLocked", false)),
+                                    isAlphaLocked = jsonBoolean(obj, "alpha_locked", jsonBoolean(obj, "isAlphaLocked", false)),
+                                    effectsEnabled = jsonBoolean(obj, "effects_enabled", jsonBoolean(obj, "effectsEnabled", false)),
+                                    hue = jsonFloat(obj, "hue") ?: 0f,
+                                    saturation = jsonFloat(obj, "saturation") ?: 0f,
+                                    brightness = jsonFloat(obj, "brightness") ?: 0f,
+                                    sourceMetadata = layerAttrs
                                 )
                             )
                         }
@@ -652,6 +673,8 @@ object SketchImporter {
         }
 
         // 2. Parse XML metadata (`sketch.xml`, `settings.xml`)
+        val xmlLayers = mutableListOf<ParsedLayerMeta>()
+        val xmlTagCounts = HashMap<String, Int>()
         listOf("sketch.xml", "settings.xml").forEach { fileName ->
             val f = File(projectDir, fileName)
             if (f.exists() && f.isFile && f.length() in 4..1_000_000L) {
@@ -663,6 +686,14 @@ object SketchImporter {
                     while (event != XmlPullParser.END_DOCUMENT) {
                         if (event == XmlPullParser.START_TAG) {
                             val tag = parser.name.lowercase(Locale.US)
+                            val ordinal = xmlTagCounts.getOrDefault("$fileName.$tag", 0)
+                            xmlTagCounts["$fileName.$tag"] = ordinal + 1
+                            val attrs = xmlAttributes(parser)
+                            attrs.forEach { (key, value) ->
+                                if (sourceMetadata.size < 1024) {
+                                    sourceMetadata["sktz.$fileName.$tag.$ordinal.$key"] = value.take(4096)
+                                }
+                            }
                             when {
                                 tag in setOf("sketch", "canvas", "project", "settings") -> {
                                     if (title.isNullOrBlank()) {
@@ -681,29 +712,53 @@ object SketchImporter {
                                         parseOptionalColor(bgAttr)?.let { bgArgb = it }
                                     }
                                 }
-                                tag == "layer" -> {
-                                    val lName = parser.getAttributeValue(null, "name")
-                                    val lFile = parser.getAttributeValue(null, "file")
-                                        ?: parser.getAttributeValue(null, "src")
-                                        ?: parser.getAttributeValue(null, "id")
-                                    val visStr = parser.getAttributeValue(null, "visible")
-                                        ?: parser.getAttributeValue(null, "isVisible")
-                                    val isVisible = visStr?.lowercase(Locale.US) != "false" && visStr != "0"
-                                    val opRaw = (parser.getAttributeValue(null, "opacity")
-                                        ?: parser.getAttributeValue(null, "alpha"))?.toFloatOrNull()
-                                    val opacity = when {
-                                        opRaw == null -> 1f
-                                        opRaw > 1f -> (opRaw / 255f).coerceIn(0f, 1f)
-                                        else -> opRaw.coerceIn(0f, 1f)
+                                tag == "texture" -> {
+                                    val isBackground = parser.getAttributeValue(null, "background")
+                                        ?.let { it.equals("true", true) || it == "1" } ?: false
+                                    if (isBackground && bgArgb == null) {
+                                        parseOptionalColor(parser.getAttributeValue(null, "color"))?.let { bgArgb = it }
                                     }
-                                    layersMeta.add(
-                                        ParsedLayerMeta(
-                                            fileKey = lFile,
-                                            name = lName,
-                                            isVisible = isVisible,
-                                            opacity = opacity
+                                }
+                                tag in setOf("layer", "image", "drawing") -> {
+                                    val lName = parser.getAttributeValue(null, "name")
+                                    val lFile = parser.getAttributeValue(null, "src")
+                                        ?: parser.getAttributeValue(null, "file")
+                                        ?: parser.getAttributeValue(null, "id")
+                                    if (!lFile.isNullOrBlank()) {
+                                        val visStr = parser.getAttributeValue(null, "visible")
+                                            ?: parser.getAttributeValue(null, "isVisible")
+                                        val isVisible = visStr?.lowercase(Locale.US) != "false" && visStr != "0"
+                                        val opRaw = (parser.getAttributeValue(null, "opacity")
+                                            ?: parser.getAttributeValue(null, "alpha"))?.toFloatOrNull()
+                                        val opacity = when {
+                                            opRaw == null -> 1f
+                                            opRaw > 1f -> (opRaw / 255f).coerceIn(0f, 1f)
+                                            else -> opRaw.coerceIn(0f, 1f)
+                                        }
+                                        xmlLayers.add(
+                                            ParsedLayerMeta(
+                                                fileKey = lFile,
+                                                name = lName,
+                                                isVisible = isVisible,
+                                                opacity = opacity,
+                                                sourceType = tag,
+                                                x = parser.getAttributeValue(null, "x")?.toFloatOrNull(),
+                                                y = parser.getAttributeValue(null, "y")?.toFloatOrNull(),
+                                                widthPx = parser.getAttributeValue(null, "width")?.toFloatOrNull()?.toInt(),
+                                                heightPx = parser.getAttributeValue(null, "height")?.toFloatOrNull()?.toInt(),
+                                                scale = parser.getAttributeValue(null, "scale")?.toFloatOrNull(),
+                                                rotationDeg = parser.getAttributeValue(null, "rotation")?.toFloatOrNull(),
+                                                blendMode = parser.getAttributeValue(null, "blend_mode") ?: "normal",
+                                                isLocked = parser.getAttributeValue(null, "locked")?.let(::parseXmlBoolean) ?: false,
+                                                isAlphaLocked = parser.getAttributeValue(null, "alpha_locked")?.let(::parseXmlBoolean) ?: false,
+                                                effectsEnabled = parser.getAttributeValue(null, "effects_enabled")?.let(::parseXmlBoolean) ?: false,
+                                                hue = parser.getAttributeValue(null, "hue")?.toFloatOrNull() ?: 0f,
+                                                saturation = parser.getAttributeValue(null, "saturation")?.toFloatOrNull() ?: 0f,
+                                                brightness = parser.getAttributeValue(null, "brightness")?.toFloatOrNull() ?: 0f,
+                                                sourceMetadata = attrs
+                                            )
                                         )
-                                    )
+                                    }
                                 }
                             }
                         }
@@ -713,13 +768,70 @@ object SketchImporter {
             }
         }
 
+        // XML preserves the native layer stack order; JSON is only a fallback when XML has no stack.
+        if (xmlLayers.isNotEmpty()) {
+            layersMeta.clear()
+            layersMeta.addAll(xmlLayers)
+        }
+
         return ParsedSketchMeta(
             title = title,
             widthPx = widthPx,
             heightPx = heightPx,
             backgroundColorArgb = bgArgb,
-            layersMeta = layersMeta
+            layersMeta = layersMeta,
+            sourceMetadata = sourceMetadata
         )
+    }
+
+    private fun xmlAttributes(parser: org.xmlpull.v1.XmlPullParser): Map<String, String> = buildMap {
+        for (index in 0 until parser.attributeCount) {
+            val name = parser.getAttributeName(index)
+            val value = parser.getAttributeValue(index)
+            if (name.isNotBlank() && value != null) put(name, value)
+        }
+    }
+
+    private fun parseXmlBoolean(value: String): Boolean =
+        value.equals("true", ignoreCase = true) || value == "1"
+
+    private fun jsonFloat(obj: JSONObject, key: String): Float? = when (val value = obj.opt(key)) {
+        is Number -> value.toFloat()
+        is String -> value.toFloatOrNull()
+        else -> null
+    }
+
+    private fun jsonBoolean(obj: JSONObject, key: String, fallback: Boolean): Boolean = when (val value = obj.opt(key)) {
+        is Boolean -> value
+        is Number -> value.toInt() != 0
+        is String -> when (value.lowercase(Locale.US)) {
+            "true", "1", "yes" -> true
+            "false", "0", "no" -> false
+            else -> fallback
+        }
+        else -> fallback
+    }
+
+    private fun jsonObjectMetadata(obj: JSONObject): Map<String, String> = buildMap {
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = obj.opt(key)
+            if (value != null && value !is JSONObject && value !is JSONArray) {
+                put(key, value.toString().take(4096))
+            }
+        }
+    }
+
+    private fun putJsonMetadata(target: MutableMap<String, String>, prefix: String, obj: JSONObject) {
+        val keys = obj.keys()
+        while (keys.hasNext() && target.size < 1024) {
+            val key = keys.next()
+            val value = obj.opt(key)
+            if (value != null && value !is JSONObject && value !is JSONArray) {
+                target["$prefix.$key"] = value.toString().take(4096)
+            }
+        }
     }
 
     private fun parseOptionalColor(raw: Any?): Int? {
@@ -847,6 +959,16 @@ object SketchImporter {
         } finally {
             if (!bmp.isRecycled) bmp.recycle()
         }
+    }
+
+    /** Keep native layer pixels and format intact; normalization would soften large or transformed layers. */
+    private fun copyLayerImage(src: File, dst: File): Boolean {
+        if (src.length() !in 1..MAX_SINGLE_ENTRY_BYTES || readImageBounds(src) == null) return false
+        return runCatching {
+            dst.parentFile?.mkdirs()
+            src.copyTo(dst, overwrite = true)
+            dst.exists() && dst.length() == src.length()
+        }.getOrDefault(false)
     }
 
     private fun collectSupportedTreeFiles(

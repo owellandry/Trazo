@@ -55,6 +55,7 @@ import com.trazo.ui.components.StudioSectionHeader
 import com.trazo.ui.gallery.AlphaCheckerboard
 import com.trazo.ui.gallery.formatCompactBytes
 import com.trazo.ui.theme.InkMuted
+import com.trazo.ui.theme.OnStudioAccent
 import com.trazo.ui.theme.InkPrimary
 import com.trazo.ui.theme.InkSecondary
 import com.trazo.ui.theme.StudioAccent
@@ -253,21 +254,8 @@ fun ExportPngModalSheet(
                     modifier = Modifier
                         .weight(1.25f)
                         .height(50.dp)
-                        .shadow(
-                            elevation = 8.dp,
-                            shape = primaryShape,
-                            ambientColor = StudioAccent.copy(alpha = 0.45f),
-                            spotColor = StudioAccent.copy(alpha = 0.55f)
-                        )
                         .clip(primaryShape)
-                        .background(
-                            if (isExporting) {
-                                Brush.verticalGradient(listOf(StudioAccent.copy(alpha = 0.55f), Color(0xFF1C5AA6)))
-                            } else {
-                                Brush.verticalGradient(listOf(Color(0xFF4BA8FF), Color(0xFF217CE6)))
-                            }
-                        )
-                        .border(1.dp, Color.White.copy(alpha = 0.30f), primaryShape)
+                        .background(if (isExporting) StudioAccent.copy(alpha = 0.55f) else StudioAccent)
                         .clickable(enabled = !isExporting) {
                             onExportToGallery(selectedScale, transparentBg)
                         }
@@ -278,14 +266,14 @@ fun ExportPngModalSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (isExporting) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
+                            CircularProgressIndicator(strokeWidth = 2.dp, color = OnStudioAccent, modifier = Modifier.size(18.dp))
                         } else {
-                            Icon(Icons.Default.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.Download, contentDescription = null, tint = OnStudioAccent, modifier = Modifier.size(18.dp))
                         }
                         Text(
                             text = stringResource(R.string.export_save_gallery),
                             style = MaterialTheme.typography.labelLarge,
-                            color = Color.White
+                            color = OnStudioAccent
                         )
                     }
                 }

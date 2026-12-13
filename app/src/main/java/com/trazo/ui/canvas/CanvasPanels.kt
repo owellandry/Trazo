@@ -707,7 +707,12 @@ fun FloatingLayersPopover(
                                             color = if (isSelected) Color.White else InkPrimary
                                         )
                                         Text(
-                                            text = if (layer.isVisible) "Normal · ${(layer.opacity * 100).toInt()}%" else "Oculta",
+                                            text = buildList {
+                                                add(if (layer.isVisible) {
+                                                    "${layer.blendMode.replaceFirstChar { it.uppercase() }} · ${(layer.opacity * 100).toInt()}%"
+                                                } else "Oculta")
+                                                if (layer.isLocked) add("Bloqueada")
+                                            }.joinToString(" · "),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (layer.isVisible) InkMuted else StudioError.copy(alpha = 0.8f)
                                         )

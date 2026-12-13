@@ -266,7 +266,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     artwork = entity,
                     project = project,
                     revision = state.revision + 1,
-                    activeLayerId = project.layers.firstOrNull()?.id ?: "",
+                    activeLayerId = (project.layers.lastOrNull { it.isVisible && !it.isLocked }
+                        ?: project.layers.lastOrNull { !it.isLocked }
+                        ?: project.layers.lastOrNull())?.id ?: "",
                     activeBrush = currentBrush,
                     activeColorArgb = defaultColor,
                     isEraserMode = false,
@@ -280,6 +282,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun commitStroke(stroke: DrawingStroke) {
         val currentProject = _canvasState.value.project ?: return
+        if (currentProject.layers.firstOrNull { it.id == stroke.layerId }?.isLocked == true) return
         if (undoStack.size >= maxUndoDepth) undoStack.removeFirst()
         undoStack.addLast(currentProject.strokes)
         redoStack.clear()

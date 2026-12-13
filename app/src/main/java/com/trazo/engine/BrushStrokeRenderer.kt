@@ -20,6 +20,7 @@ import com.trazo.data.model.CanvasProjectData
 import com.trazo.data.model.DrawingStroke
 import com.trazo.data.model.StrokePoint
 import java.io.File
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -80,6 +81,16 @@ object BrushStrokeRenderer {
     private val ovalRectLocal = ThreadLocal<RectF>()
     private val boundsRectLocal = ThreadLocal<RectF>()
     private val rgbFilterLocal = ThreadLocal<HashMap<Int, PorterDuffColorFilter>>()
+    private val layerBlendModes: Map<String, PorterDuffXfermode> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        mapOf(
+            "multiply" to PorterDuffXfermode(PorterDuff.Mode.MULTIPLY),
+            "screen" to PorterDuffXfermode(PorterDuff.Mode.SCREEN),
+            "overlay" to PorterDuffXfermode(PorterDuff.Mode.OVERLAY),
+            "darken" to PorterDuffXfermode(PorterDuff.Mode.DARKEN),
+            "lighten" to PorterDuffXfermode(PorterDuff.Mode.LIGHTEN),
+            "add" to PorterDuffXfermode(PorterDuff.Mode.ADD)
+        )
+    }
 
     private val softStamp by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { createSmoothRadialStamp(hardness = 0.28f) }
     private val mediumStamp by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { createSmoothRadialStamp(hardness = 0.62f) }
@@ -164,7 +175,7 @@ object BrushStrokeRenderer {
         val heightF = project.heightPx * scale
         val targetW = max(1, widthF.toInt())
         val targetH = max(1, heightF.toInt())
-        val destRect = RectF(0f, 0f, widthF, heightF)
+        val fullCanvasRect = RectF(0f, 0f, widthF, heightF)
         val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         var drawnRasterLayers = 0
 
@@ -178,13 +189,39 @@ object BrushStrokeRenderer {
             if (!shouldDrawRaster && layerStrokes.isNullOrEmpty()) continue
 
             layerPaint.alpha = (layer.opacity.coerceIn(0f, 1f) * 255f).toInt()
+            layerPaint.xfermode = layerBlendModes[layer.blendMode.trim().lowercase(Locale.US)]
             val saveCount = targetCanvas.saveLayer(0f, 0f, widthF, heightF, layerPaint)
             try {
                 if (shouldDrawRaster && rasterPath != null) {
                     val bmp = loadRasterBitmap(rasterPath, targetW, targetH)
                     if (bmp != null && !bmp.isRecycled) {
                         val srcRect = Rect(0, 0, bmp.width, bmp.height)
-                        targetCanvas.drawBitmap(bmp, srcRect, destRect, rasterPaint())
+                        val transform = layer.rasterTransform
+                        if (transform == null) {
+                            targetCanvas.drawBitmap(bmp, srcRect, fullCanvasRect, rasterPaint())
+                        } else {
+                            val nativeW = transform.widthPx.takeIf { it > 0 } ?: bmp.width
+                            val nativeH = transform.heightPx.takeIf { it > 0 } ?: bmp.height
+                            val layerScale = transform.scale.takeIf { it.isFinite() && it > 0f }?.coerceAtMost(100f) ?: 1f
+                            val left = transform.x * scale
+                            val top = transform.y * scale
+                            val right = left + nativeW * layerScale * scale
+                            val bottom = top + nativeH * layerScale * scale
+                            val layerRect = RectF(left, top, right, bottom)
+                            val rotateSave = targetCanvas.save()
+                            try {
+                                if (transform.rotationDeg.isFinite() && transform.rotationDeg % 360f != 0f) {
+                                    targetCanvas.rotate(
+                                        transform.rotationDeg,
+                                        layerRect.centerX(),
+                                        layerRect.centerY()
+                                    )
+                                }
+                                targetCanvas.drawBitmap(bmp, srcRect, layerRect, rasterPaint())
+                            } finally {
+                                targetCanvas.restoreToCount(rotateSave)
+                            }
+                        }
                     }
                 }
                 if (layerStrokes != null) {

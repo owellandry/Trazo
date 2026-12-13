@@ -26,15 +26,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -44,8 +41,9 @@ import com.trazo.ui.theme.InkMuted
 import com.trazo.ui.theme.InkPrimary
 import com.trazo.ui.theme.InkSecondary
 import com.trazo.ui.theme.StudioAccent
+import com.trazo.ui.theme.StudioBorder
+import com.trazo.ui.theme.StudioSurface
 import com.trazo.ui.theme.StudioSurfaceHigh
-import com.trazo.ui.theme.StylusTeal
 
 /**
  * Custom minimalist geometric Stylus Nib emblem for Trazo Studio branding.
@@ -57,49 +55,19 @@ fun TrazoBrandEmblem(
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        // Dark machined badge backdrop
+        val radius = CornerRadius(w * 0.22f, w * 0.22f)
+        drawRoundRect(color = StudioSurfaceHigh, cornerRadius = radius)
         drawRoundRect(
-            brush = Brush.linearGradient(
-                colors = listOf(Color(0xFF282A33), Color(0xFF16171C)),
-                start = Offset(0f, 0f),
-                end = Offset(w, h)
-            ),
-            cornerRadius = CornerRadius(w * 0.28f, w * 0.28f)
-        )
-        drawRoundRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.04f))
-            ),
-            cornerRadius = CornerRadius(w * 0.28f, w * 0.28f),
+            color = StudioBorder,
+            cornerRadius = radius,
             style = Stroke(width = 1.dp.toPx())
         )
-        // Stylized calligraphy ink ribbon curve
-        val ribbon = Path().apply {
-            moveTo(w * 0.22f, h * 0.76f)
-            cubicTo(w * 0.34f, h * 0.56f, w * 0.54f, h * 0.78f, w * 0.78f, h * 0.58f)
-        }
-        drawPath(
-            path = ribbon,
-            brush = Brush.horizontalGradient(listOf(StudioAccent, StylusTeal)),
-            style = Stroke(width = w * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
-        // Precision stylus nib silhouette pointing diagonally
-        val nib = Path().apply {
-            moveTo(w * 0.24f, h * 0.72f)
-            lineTo(w * 0.42f, h * 0.36f)
-            lineTo(w * 0.72f, h * 0.22f)
-            lineTo(w * 0.62f, h * 0.52f)
-            close()
-        }
-        drawPath(
-            path = nib,
-            brush = Brush.linearGradient(listOf(Color.White, Color(0xFFBCC4D6)))
-        )
-        // Nib center ink slit dot
-        drawCircle(
-            color = Color(0xFF14151A),
-            radius = w * 0.05f,
-            center = Offset(w * 0.48f, h * 0.47f)
+        drawLine(
+            color = InkPrimary,
+            start = Offset(w * 0.30f, h * 0.68f),
+            end = Offset(w * 0.70f, h * 0.32f),
+            strokeWidth = w * 0.075f,
+            cap = StrokeCap.Round
         )
     }
 }
@@ -111,42 +79,19 @@ fun TrazoBrandEmblem(
 @Composable
 fun StudioGlassPanel(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 14.dp,
-    borderColor: Color = Color.White.copy(alpha = 0.12f),
-    backgroundAlpha: Float = 0.90f,
+    cornerRadius: Dp = 12.dp,
+    borderColor: Color = StudioBorder,
+    backgroundAlpha: Float = 0.96f,
     content: @Composable () -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
-    Box(
-        modifier = modifier
-            .shadow(
-                elevation = 14.dp,
-                shape = shape,
-                ambientColor = Color.Black.copy(alpha = 0.65f),
-                spotColor = Color.Black.copy(alpha = 0.75f)
-            )
-            .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFF222329).copy(alpha = backgroundAlpha),
-                        Color(0xFF17181C).copy(alpha = (backgroundAlpha + 0.04f).coerceAtMost(0.98f))
-                    )
-                )
-            )
-            .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        borderColor,
-                        borderColor.copy(alpha = borderColor.alpha * 0.25f)
-                    )
-                ),
-                shape = shape
-            )
-    ) {
-        content()
-    }
+    Surface(
+        modifier = modifier,
+        shape = shape,
+        color = StudioSurface.copy(alpha = backgroundAlpha.coerceIn(0.9f, 1f)),
+        border = BorderStroke(1.dp, borderColor),
+        content = content
+    )
 }
 
 /**
@@ -158,7 +103,7 @@ fun StudioToolIconButton(
     contentDescription: String,
     active: Boolean = false,
     enabled: Boolean = true,
-    activeTint: Color = Color.White,
+    activeTint: Color = com.trazo.ui.theme.OnStudioAccent,
     activeContainer: Color = StudioAccent,
     inactiveTint: Color = InkSecondary,
     size: Dp = 36.dp,
@@ -166,30 +111,13 @@ fun StudioToolIconButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(8.dp)
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(
-                if (active) {
-                    Brush.verticalGradient(
-                        listOf(activeContainer, activeContainer.copy(alpha = 0.82f))
-                    )
-                } else {
-                    Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
-                }
-            )
-            .then(
-                if (active) {
-                    Modifier.border(
-                        width = 0.8.dp,
-                        color = Color.White.copy(alpha = 0.28f),
-                        shape = shape
-                    )
-                } else Modifier
-            )
+            .background(if (active) activeContainer else Color.Transparent)
             .clickable(enabled = enabled, onClick = onClick)
     ) {
         Icon(
@@ -271,9 +199,8 @@ fun StudioVerticalSlider(
                     lineTo(cx - botHalf, size.height - bottomPad)
                     close()
                 }
-                drawPath(bgCone, color = Color(0xFF2D2F38))
+                drawPath(bgCone, color = StudioSurfaceHigh)
 
-                // Filled lower portion up to thumb
                 val widthAtThumb = botHalf + (topHalf - botHalf) * fraction
                 val fillCone = Path().apply {
                     moveTo(cx - widthAtThumb, thumbY)
@@ -282,19 +209,12 @@ fun StudioVerticalSlider(
                     lineTo(cx - botHalf, size.height - bottomPad)
                     close()
                 }
-                drawPath(
-                    fillCone,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(accentColor, accentColor.copy(alpha = 0.55f)),
-                        startY = thumbY,
-                        endY = size.height - bottomPad
-                    )
-                )
+                drawPath(fillCone, color = accentColor)
             } else {
                 // Opacity bar: subtle alpha fade from transparent bottom to vivid top
                 val trackW = 6.dp.toPx()
                 drawRoundRect(
-                    color = Color(0xFF262830),
+                    color = StudioSurfaceHigh,
                     topLeft = Offset(cx - trackW / 2f, topPad),
                     size = Size(trackW, usableH),
                     cornerRadius = CornerRadius(trackW / 2f, trackW / 2f)
@@ -302,11 +222,7 @@ fun StudioVerticalSlider(
                 val activeH = (size.height - bottomPad) - thumbY
                 if (activeH > 0f) {
                     drawRoundRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(liveColor.copy(alpha = 0.92f), liveColor.copy(alpha = 0.12f)),
-                            startY = topPad,
-                            endY = size.height - bottomPad
-                        ),
+                        color = liveColor,
                         topLeft = Offset(cx - trackW / 2f, thumbY),
                         size = Size(trackW, activeH),
                         cornerRadius = CornerRadius(trackW / 2f, trackW / 2f)
@@ -314,27 +230,13 @@ fun StudioVerticalSlider(
                 }
             }
 
-            // Machined horizontal capsule thumb with subtle dark center notch
-            val thumbW = 20.dp.toPx()
-            val thumbH = 8.dp.toPx()
+            val thumbW = 16.dp.toPx()
+            val thumbH = 4.dp.toPx()
             drawRoundRect(
-                color = Color.Black.copy(alpha = 0.45f),
-                topLeft = Offset(cx - thumbW / 2f, thumbY - thumbH / 2f + 1.2.dp.toPx()),
-                size = Size(thumbW, thumbH),
-                cornerRadius = CornerRadius(thumbH / 2f, thumbH / 2f)
-            )
-            drawRoundRect(
-                brush = Brush.verticalGradient(listOf(Color.White, Color(0xFFD5D8E2))),
+                color = InkPrimary,
                 topLeft = Offset(cx - thumbW / 2f, thumbY - thumbH / 2f),
                 size = Size(thumbW, thumbH),
                 cornerRadius = CornerRadius(thumbH / 2f, thumbH / 2f)
-            )
-            drawLine(
-                color = Color(0xFF20222A),
-                start = Offset(cx - 4.dp.toPx(), thumbY),
-                end = Offset(cx + 4.dp.toPx(), thumbY),
-                strokeWidth = 1.4.dp.toPx(),
-                cap = StrokeCap.Round
             )
         }
     }
@@ -414,31 +316,22 @@ fun StudioSlimSlider(
                 val thumbX = pad + fraction * usableW
 
                 drawLine(
-                    color = Color(0xFF2B2D36),
+                    color = StudioSurfaceHigh,
                     start = Offset(pad, cy),
                     end = Offset(size.width - pad, cy),
-                    strokeWidth = 3.5.dp.toPx(),
+                    strokeWidth = 3.dp.toPx(),
                     cap = StrokeCap.Round
                 )
                 drawLine(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(accentColor.copy(alpha = 0.7f), accentColor),
-                        startX = pad,
-                        endX = thumbX.coerceAtLeast(pad + 1f)
-                    ),
+                    color = accentColor,
                     start = Offset(pad, cy),
                     end = Offset(thumbX, cy),
-                    strokeWidth = 3.5.dp.toPx(),
+                    strokeWidth = 3.dp.toPx(),
                     cap = StrokeCap.Round
                 )
                 drawCircle(
-                    color = Color.Black.copy(alpha = 0.5f),
-                    radius = 8.dp.toPx(),
-                    center = Offset(thumbX, cy + 1.dp.toPx())
-                )
-                drawCircle(
-                    brush = Brush.verticalGradient(listOf(Color.White, Color(0xFFD0D4DF))),
-                    radius = 6.5.dp.toPx(),
+                    color = InkPrimary,
+                    radius = 6.dp.toPx(),
                     center = Offset(thumbX, cy)
                 )
             }
@@ -452,7 +345,7 @@ fun StudioSectionHeader(
     modifier: Modifier = Modifier
 ) {
     Text(
-        text = text.uppercase(),
+        text = text,
         style = MaterialTheme.typography.labelSmall,
         color = InkMuted,
         modifier = modifier

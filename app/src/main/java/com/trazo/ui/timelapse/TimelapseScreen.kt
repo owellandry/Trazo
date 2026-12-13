@@ -86,6 +86,7 @@ import com.trazo.ui.gallery.AlphaCheckerboard
 import com.trazo.ui.gallery.StudioPrimaryGradientButton
 import com.trazo.ui.gallery.formatCompactBytes
 import com.trazo.ui.theme.InkMuted
+import com.trazo.ui.theme.OnStudioAccent
 import com.trazo.ui.theme.InkPrimary
 import com.trazo.ui.theme.InkSecondary
 import com.trazo.ui.theme.StudioAccent
@@ -439,17 +440,8 @@ fun TimelapseScreen(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
                                         .size(46.dp)
-                                        .shadow(
-                                            elevation = 10.dp,
-                                            shape = CircleShape,
-                                            ambientColor = StudioAccent.copy(alpha = 0.5f),
-                                            spotColor = StudioAccent.copy(alpha = 0.6f)
-                                        )
                                         .clip(CircleShape)
-                                        .background(
-                                            Brush.verticalGradient(listOf(Color(0xFF4BA8FF), Color(0xFF217CE6)))
-                                        )
-                                        .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                                        .background(StudioAccent)
                                         .clickable {
                                             if (cursor >= totalUnits) cursor = 0f
                                             isPlaying = !isPlaying
@@ -459,7 +451,7 @@ fun TimelapseScreen(
                                     Icon(
                                         imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                         contentDescription = if (isPlaying) "Pausar" else "Reproducir",
-                                        tint = Color.White,
+                                        tint = OnStudioAccent,
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }

@@ -279,26 +279,11 @@ private fun StudioBrushCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(
-                elevation = if (isSelected) 10.dp else 4.dp,
-                shape = cardShape,
-                ambientColor = ComposeColor.Black.copy(alpha = 0.5f)
-            )
             .clip(cardShape)
-            .background(
-                if (isSelected) {
-                    Brush.verticalGradient(listOf(StudioAccentSoft.copy(alpha = 0.65f), ComposeColor(0xFF172130)))
-                } else {
-                    Brush.verticalGradient(listOf(ComposeColor(0xFF1F2027), ComposeColor(0xFF18191E)))
-                }
-            )
+            .background(if (isSelected) StudioAccentSoft else StudioSurface)
             .border(
-                width = if (isSelected) 1.5.dp else 1.dp,
-                brush = if (isSelected) {
-                    Brush.verticalGradient(listOf(StudioAccent, StudioAccent.copy(alpha = 0.45f)))
-                } else {
-                    Brush.verticalGradient(listOf(ComposeColor.White.copy(alpha = 0.12f), ComposeColor.White.copy(alpha = 0.03f)))
-                },
+                width = 1.dp,
+                color = if (isSelected) StudioAccent else com.trazo.ui.theme.StudioBorder,
                 shape = cardShape
             )
             .clickable(onClick = onUse)

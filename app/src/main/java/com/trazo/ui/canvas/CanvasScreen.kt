@@ -91,6 +91,7 @@ import com.trazo.ui.components.StudioVerticalSlider
 import com.trazo.ui.theme.InkMuted
 import com.trazo.ui.theme.InkPrimary
 import com.trazo.ui.theme.InkSecondary
+import com.trazo.ui.theme.OnStudioAccent
 import com.trazo.ui.theme.StudioAccent
 import com.trazo.ui.theme.StudioAccentSoft
 import com.trazo.ui.theme.StudioBorderSubtle
@@ -322,7 +323,7 @@ fun CanvasScreen(
                                     contentDescription = "Pinceles",
                                     active = brushActive || !state.isEraserMode,
                                     activeContainer = if (brushActive) StudioAccent else StudioAccentSoft,
-                                    activeTint = if (brushActive) Color.White else StudioAccent,
+                                    activeTint = if (brushActive) OnStudioAccent else StudioAccent,
                                     size = 34.dp,
                                     modifier = Modifier.testTag("canvas_brush_popover_button")
                                 ) {
