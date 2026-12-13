@@ -89,7 +89,8 @@ class SPenCanvasView(context: Context) : View(context) {
     private var committedCanvas: Canvas? = null
     private var lastRenderedRevision: Int = -1
     private var bakedStrokeCount: Int = 0
-    private var locallyBakedStrokeId: String? = null
+    private val bakedAheadIds = HashSet<String>()
+    private val pendingBake = ArrayList<DrawingStroke>()
     private var renderGeneration: Int = 0
     private var fullRenderInFlight: Boolean = false
     private var queuedProject: CanvasProjectData? = null
@@ -222,7 +223,7 @@ class SPenCanvasView(context: Context) : View(context) {
             }
             lastRenderedRevision = -1
             bakedStrokeCount = 0
-            locallyBakedStrokeId = null
+            bakedAheadIds.clear()
         }
 
         if (revision == lastRenderedRevision) return
@@ -286,7 +287,8 @@ class SPenCanvasView(context: Context) : View(context) {
         liveCursor.reset()
         liveHoldsUnbakedInk = false
         bakedStrokeCount = 0
-        locallyBakedStrokeId = null
+        bakedAheadIds.clear()
+        pendingBake.clear()
         lastRenderedRevision = -1
     }
 
@@ -360,12 +362,12 @@ class SPenCanvasView(context: Context) : View(context) {
         var index = bakedStrokeCount.coerceAtLeast(0)
         while (index < project.strokes.size) {
             val stroke = project.strokes[index]
-            if (stroke.id == locallyBakedStrokeId) {
+            if (stroke.id in bakedAheadIds) {
                 index++
                 continue
             }
             if (stroke.isEraser || stroke.brush.isEraser || !strokeBakesOnFlattenedTop(stroke.layerId)) {
-                locallyBakedStrokeId = null
+                bakedAheadIds.clear()
                 requestFullRender(project, revision)
                 return false
             }
@@ -373,7 +375,7 @@ class SPenCanvasView(context: Context) : View(context) {
             index++
         }
         bakedStrokeCount = project.strokes.size
-        locallyBakedStrokeId = null
+        bakedAheadIds.clear()
         return true
     }
 
@@ -389,9 +391,12 @@ class SPenCanvasView(context: Context) : View(context) {
                 forceTransparentBackground = true
             )
             bakedStrokeCount = project.strokes.size
-            locallyBakedStrokeId = null
+            bakedAheadIds.clear()
+            absorbPendingCoveredBy(project)
             lastRenderedRevision = revision
-            syncLiveAfterBake()
+            if (flushPendingBake()) {
+                syncLiveAfterBake()
+            }
             invalidate()
             return
         }
@@ -421,9 +426,21 @@ class SPenCanvasView(context: Context) : View(context) {
                     previousBitmap.recycle()
                 }
                 bakedStrokeCount = project.strokes.size
-                locallyBakedStrokeId = null
+                bakedAheadIds.clear()
+                absorbPendingCoveredBy(project)
                 fullRenderInFlight = false
                 lastRenderedRevision = revision
+
+                if (!flushPendingBake()) {
+                    val latest = queuedProject
+                    val latestRevision = queuedRevision
+                    queuedProject = null
+                    if (latest != null) {
+                        requestFullRender(latest, latestRevision)
+                    }
+                    invalidate()
+                    return@post
+                }
 
                 val deferred = queuedProject
                 val deferredRevision = queuedRevision
@@ -447,6 +464,28 @@ class SPenCanvasView(context: Context) : View(context) {
             }
         }
         invalidate()
+    }
+
+    private fun absorbPendingCoveredBy(project: CanvasProjectData) {
+        if (pendingBake.isEmpty()) return
+        val covered = HashSet<String>(project.strokes.size)
+        for (stroke in project.strokes) covered.add(stroke.id)
+        pendingBake.removeAll { it.id in covered }
+    }
+
+    private fun flushPendingBake(): Boolean {
+        if (pendingBake.isEmpty()) return true
+        val canvas = committedCanvas ?: return true
+        val scale = bufferSpec?.scaleFromNative ?: return true
+        for (stroke in pendingBake) {
+            if (stroke.isEraser || stroke.brush.isEraser || !strokeBakesOnFlattenedTop(stroke.layerId)) {
+                return false
+            }
+            BrushStrokeRenderer.renderStroke(canvas, stroke, scale = scale)
+            bakedAheadIds.add(stroke.id)
+        }
+        pendingBake.clear()
+        return true
     }
 
     private fun strokeBakesOnFlattenedTop(layerId: String): Boolean {
@@ -1045,9 +1084,10 @@ class SPenCanvasView(context: Context) : View(context) {
             // The live overlay already contains this stroke. Blit it instead of stamping again.
             if (canBlit && canvas != null && live != null && !live.isRecycled && !fullRenderInFlight) {
                 canvas.drawBitmap(live, 0f, 0f, liveBlitPaint)
-                locallyBakedStrokeId = committed.id
+                bakedAheadIds.add(committed.id)
                 clearLiveOverlay()
             } else {
+                pendingBake.add(committed)
                 liveHoldsUnbakedInk = true
                 liveCursor.reset()
             }
