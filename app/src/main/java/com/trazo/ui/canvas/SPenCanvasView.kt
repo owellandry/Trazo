@@ -35,6 +35,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 data class StylusTelemetry(
     val isStylusDetected: Boolean = false,
@@ -95,6 +96,7 @@ class SPenCanvasView(context: Context) : View(context) {
     private var committedBitmap: Bitmap? = null
     private var committedCanvas: Canvas? = null
     private var lastRenderedRevision: Int = -1
+    private var currentProjectRevision: Int = -1
     private var bakedStrokeCount: Int = 0
     private val bakedAheadIds = HashSet<String>()
     private val pendingBake = ArrayList<DrawingStroke>()
@@ -104,6 +106,18 @@ class SPenCanvasView(context: Context) : View(context) {
     private var queuedRevision: Int = -1
     private var renderThread: HandlerThread? = null
     private var renderHandler: Handler? = null
+    private var viewportQualityBitmap: Bitmap? = null
+    private var viewportQualityRevision: Int = -1
+    private var viewportQualityViewWidth: Int = 0
+    private var viewportQualityViewHeight: Int = 0
+    private val viewportQualityMatrixValues = FloatArray(9)
+    private var viewportQualityRenderInFlight = false
+    private var viewportQualityRenderGeneration = 0
+    private var viewportQualityRenderScheduled = false
+    private var viewportQualityScheduledRevision: Int = -1
+    private var viewportQualityScheduledWidth: Int = 0
+    private var viewportQualityScheduledHeight: Int = 0
+    private val viewportQualityScheduledMatrixValues = FloatArray(9)
 
     // Full 2D Matrix Viewport Transform:
     // canvas center -> screen (viewCenterX, viewCenterY), scaled, optionally flipped H, rotated 360°
@@ -152,6 +166,7 @@ class SPenCanvasView(context: Context) : View(context) {
 
     // Long-press Eyedropper loupe state
     private val uiHandler = Handler(Looper.getMainLooper())
+    private val viewportQualityRefreshRunnable = Runnable { renderViewportQualitySnapshot() }
     private var isEyedropperActive = false
     private var eyedropperScreenX = 0f
     private var eyedropperScreenY = 0f
@@ -234,6 +249,7 @@ class SPenCanvasView(context: Context) : View(context) {
             bakedStrokeCount = 0
             bakedAheadIds.clear()
         }
+        currentProjectRevision = revision
 
         if (revision == lastRenderedRevision) return
 
@@ -308,6 +324,7 @@ class SPenCanvasView(context: Context) : View(context) {
 
     fun releaseBitmaps() {
         uiHandler.removeCallbacks(longPressEyedropperRunnable)
+        clearViewportQualityBitmap()
         renderGeneration++
         fullRenderInFlight = false
         queuedProject = null
@@ -319,10 +336,12 @@ class SPenCanvasView(context: Context) : View(context) {
         bakedAheadIds.clear()
         pendingBake.clear()
         lastRenderedRevision = -1
+        currentProjectRevision = -1
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        if (w != oldw || h != oldh) clearViewportQualityBitmap()
         if (w > 0 && h > 0) {
             vignettePaint.shader = android.graphics.RadialGradient(
                 w * 0.5f,
@@ -361,6 +380,152 @@ class SPenCanvasView(context: Context) : View(context) {
         bmp.density = Bitmap.DENSITY_NONE
         committedBitmap = bmp
         committedCanvas = Canvas(bmp)
+    }
+
+    private fun clearViewportQualityBitmap() {
+        uiHandler.removeCallbacks(viewportQualityRefreshRunnable)
+        viewportQualityRenderScheduled = false
+        viewportQualityRenderGeneration++
+        viewportQualityRenderInFlight = false
+        viewportQualityBitmap?.takeIf { !it.isRecycled }?.recycle()
+        viewportQualityBitmap = null
+        viewportQualityRevision = -1
+        viewportQualityViewWidth = 0
+        viewportQualityViewHeight = 0
+    }
+
+    private fun viewportMatrixValues(): FloatArray = FloatArray(9).also(canvasToScreenMatrix::getValues)
+
+    private fun needsViewportQuality(): Boolean {
+        val scale = bufferSpec?.scaleFromNative ?: return false
+        return viewScale > scale * 1.25f
+    }
+
+    private fun isViewportSnapshotReady(): Boolean {
+        return currentProject != null && width > 0 && height > 0 &&
+            currentProjectRevision >= 0 && lastRenderedRevision == currentProjectRevision &&
+            !fullRenderInFlight && pendingBake.isEmpty() && bakedAheadIds.isEmpty() && needsViewportQuality()
+    }
+
+    private fun isViewportQualityCurrent(): Boolean {
+        val bitmap = viewportQualityBitmap ?: return false
+        if (bitmap.isRecycled || !isViewportSnapshotReady()) return false
+        if (viewportQualityRevision != currentProjectRevision ||
+            viewportQualityViewWidth != width || viewportQualityViewHeight != height
+        ) return false
+        return viewportQualityMatrixValues.contentEquals(viewportMatrixValues())
+    }
+
+    private fun scheduleViewportQualityRender() {
+        if (!needsViewportQuality()) {
+            if (viewportQualityBitmap != null || viewportQualityRenderScheduled || viewportQualityRenderInFlight) {
+                clearViewportQualityBitmap()
+            }
+            return
+        }
+        if (!isViewportSnapshotReady() || isDrawingStroke || isTransforming) {
+            uiHandler.removeCallbacks(viewportQualityRefreshRunnable)
+            viewportQualityRenderScheduled = false
+            return
+        }
+        if (isViewportQualityCurrent()) {
+            uiHandler.removeCallbacks(viewportQualityRefreshRunnable)
+            viewportQualityRenderScheduled = false
+            return
+        }
+        if (viewportQualityRenderInFlight) return
+
+        val matrixValues = viewportMatrixValues()
+        val sameScheduledSnapshot = viewportQualityRenderScheduled &&
+            viewportQualityScheduledRevision == currentProjectRevision &&
+            viewportQualityScheduledWidth == width && viewportQualityScheduledHeight == height &&
+            viewportQualityScheduledMatrixValues.contentEquals(matrixValues)
+        if (sameScheduledSnapshot) return
+
+        uiHandler.removeCallbacks(viewportQualityRefreshRunnable)
+        viewportQualityRenderScheduled = true
+        viewportQualityScheduledRevision = currentProjectRevision
+        viewportQualityScheduledWidth = width
+        viewportQualityScheduledHeight = height
+        matrixValues.copyInto(viewportQualityScheduledMatrixValues)
+        uiHandler.postDelayed(viewportQualityRefreshRunnable, 110L)
+    }
+
+    /**
+     * Refines the visible canvas at the tablet's screen resolution after drawing or zooming.
+     * The native working buffer remains memory-bounded; this transient viewport cache is rebuilt
+     * only when the document or view transform changes and the user has stopped interacting.
+     */
+    private fun renderViewportQualitySnapshot() {
+        viewportQualityRenderScheduled = false
+        if (!isViewportSnapshotReady() || isDrawingStroke || isTransforming ||
+            isViewportQualityCurrent() || viewportQualityRenderInFlight
+        ) return
+
+        val project = currentProject ?: return
+        val revision = currentProjectRevision
+        val viewWidth = width
+        val viewHeight = height
+        val transformValues = viewportMatrixValues()
+        val transform = Matrix(canvasToScreenMatrix)
+        val maxPixels = 2_500_000.0
+        val viewPixels = viewWidth.toDouble() * viewHeight.toDouble()
+        val outputScale = if (viewPixels > maxPixels) sqrt(maxPixels / viewPixels).toFloat() else 1f
+        val outputWidth = max(1, (viewWidth * outputScale).roundToInt())
+        val outputHeight = max(1, (viewHeight * outputScale).roundToInt())
+        val scaleX = outputWidth.toFloat() / viewWidth
+        val scaleY = outputHeight.toFloat() / viewHeight
+        val generation = ++viewportQualityRenderGeneration
+        viewportQualityRenderInFlight = true
+
+        ensureRenderThread().post {
+            var rendered: Bitmap? = null
+            try {
+                rendered = Bitmap.createBitmap(outputWidth, outputHeight, Bitmap.Config.ARGB_8888).also {
+                    it.density = Bitmap.DENSITY_NONE
+                }
+                val renderCanvas = Canvas(requireNotNull(rendered))
+                val saveCount = renderCanvas.save()
+                renderCanvas.scale(scaleX, scaleY)
+                renderCanvas.concat(transform)
+                renderCanvas.clipRect(0f, 0f, project.widthPx.toFloat(), project.heightPx.toFloat())
+                BrushStrokeRenderer.renderProject(
+                    targetCanvas = renderCanvas,
+                    project = project,
+                    scale = 1f,
+                    forceTransparentBackground = true
+                )
+                renderCanvas.restoreToCount(saveCount)
+            } catch (_: Throwable) {
+                rendered?.takeIf { !it.isRecycled }?.recycle()
+                rendered = null
+            }
+
+            val completed = rendered
+            val posted = post {
+                if (generation != viewportQualityRenderGeneration) {
+                    completed?.takeIf { !it.isRecycled }?.recycle()
+                    return@post
+                }
+                viewportQualityRenderInFlight = false
+                val stillCurrent = completed != null && isViewportSnapshotReady() &&
+                    currentProjectRevision == revision && width == viewWidth && height == viewHeight &&
+                    transformValues.contentEquals(viewportMatrixValues())
+                if (stillCurrent) {
+                    val previous = viewportQualityBitmap
+                    viewportQualityBitmap = completed
+                    viewportQualityRevision = revision
+                    viewportQualityViewWidth = viewWidth
+                    viewportQualityViewHeight = viewHeight
+                    transformValues.copyInto(viewportQualityMatrixValues)
+                    previous?.takeIf { it !== completed && !it.isRecycled }?.recycle()
+                } else {
+                    completed?.takeIf { !it.isRecycled }?.recycle()
+                }
+                if (completed != null) invalidate()
+            }
+            if (!posted) completed?.takeIf { !it.isRecycled }?.recycle()
+        }
     }
 
     private fun isAppendOnly(previous: CanvasProjectData, project: CanvasProjectData): Boolean {
@@ -681,11 +846,38 @@ class SPenCanvasView(context: Context) : View(context) {
         return Color.rgb(r, g, b)
     }
 
+    private fun drawActiveStroke(canvas: Canvas) {
+        if (!isDrawingStroke || activePoints.isEmpty() || liveEraserPreviewBitmap != null) return
+        val brush = activeStrokeBrush ?: activeBrush ?: return
+        val liveStroke = if (activeStrokeIsEraser) {
+            DrawingStroke(
+                id = activeStrokeId,
+                layerId = activeLayerId,
+                brush = brush.copy(isEraser = false, opacity = 0.45f),
+                colorArgb = Color.argb(140, 54, 209, 220),
+                isEraser = false,
+                points = activePoints
+            )
+        } else {
+            DrawingStroke(
+                id = activeStrokeId,
+                layerId = activeLayerId,
+                brush = brush,
+                colorArgb = activeColorArgb,
+                isEraser = false,
+                points = activePoints
+            )
+        }
+        BrushStrokeRenderer.renderStroke(canvas = canvas, stroke = liveStroke, scale = 1f)
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val project = currentProject ?: return
         val bmp = committedBitmap
         val spec = bufferSpec ?: return
+        val qualityBitmap = viewportQualityBitmap.takeIf { isViewportQualityCurrent() }
+        scheduleViewportQualityRender()
 
         // Dark studio drafting-desk vignette
         if (width > 0 && height > 0) {
@@ -718,57 +910,44 @@ class SPenCanvasView(context: Context) : View(context) {
         canvas.save()
         canvas.clipRect(canvasRect)
 
-        // The working buffer is displayed with one scale on both axes so round nibs stay round.
-        if (bmp != null && !bmp.isRecycled) {
-            val invScale = 1f / spec.scaleFromNative
-            bitmapDst.set(0f, 0f, bmp.width * invScale, bmp.height * invScale)
-            bitmapSrc.set(0, 0, bmp.width, bmp.height)
-            canvas.drawBitmap(bmp, bitmapSrc, bitmapDst, bitmapPaint)
-        }
-
-        // Keep a newly committed stroke visible while an asynchronous full-layer bake is pending.
-        // It may briefly sit above the other layers; the next completed render restores layer order.
-        pendingBake.forEach { stroke ->
-            if (!stroke.isEraser && !stroke.brush.isEraser) {
-                BrushStrokeRenderer.renderStroke(canvas, stroke, scale = 1f)
+        if (qualityBitmap == null) {
+            // The working buffer is displayed until a screen-resolution snapshot is ready.
+            if (bmp != null && !bmp.isRecycled) {
+                val invScale = 1f / spec.scaleFromNative
+                bitmapDst.set(0f, 0f, bmp.width * invScale, bmp.height * invScale)
+                bitmapSrc.set(0, 0, bmp.width, bmp.height)
+                canvas.drawBitmap(bmp, bitmapSrc, bitmapDst, bitmapPaint)
             }
-        }
 
-        if (isDrawingStroke && activePoints.isNotEmpty()) {
-            if (liveEraserPreviewBitmap == null) {
-                val brush = activeStrokeBrush ?: activeBrush
-                if (brush != null) {
-                    val liveStroke = if (activeStrokeIsEraser) {
-                        DrawingStroke(
-                            id = activeStrokeId,
-                            layerId = activeLayerId,
-                            brush = brush.copy(isEraser = false, opacity = 0.45f),
-                            colorArgb = Color.argb(140, 54, 209, 220),
-                            isEraser = false,
-                            points = activePoints
-                        )
-                    } else {
-                        DrawingStroke(
-                            id = activeStrokeId,
-                            layerId = activeLayerId,
-                            brush = brush,
-                            colorArgb = activeColorArgb,
-                            isEraser = false,
-                            points = activePoints
-                        )
-                    }
-                    BrushStrokeRenderer.renderStroke(canvas = canvas, stroke = liveStroke, scale = 1f)
+            // Keep a newly committed stroke visible while an asynchronous full-layer bake is pending.
+            pendingBake.forEach { stroke ->
+                if (!stroke.isEraser && !stroke.brush.isEraser) {
+                    BrushStrokeRenderer.renderStroke(canvas, stroke, scale = 1f)
                 }
             }
+
+            drawActiveStroke(canvas)
         }
 
         canvas.restore()
+        canvas.restore()
+
+        if (qualityBitmap != null) {
+            bitmapDst.set(0f, 0f, width.toFloat(), height.toFloat())
+            canvas.drawBitmap(qualityBitmap, null, bitmapDst, bitmapPaint)
+            canvas.save()
+            canvas.concat(canvasToScreenMatrix)
+            drawActiveStroke(canvas)
+            canvas.restore()
+        }
 
         liveEraserPreviewBitmap?.takeIf { !it.isRecycled }?.let { preview ->
             liveEraserPreviewBounds.set(0f, 0f, width.toFloat(), height.toFloat())
             canvas.drawBitmap(preview, null, liveEraserPreviewBounds, liveEraserPreviewPaint)
         }
 
+        canvas.save()
+        canvas.concat(canvasToScreenMatrix)
         // Crisp border frame
         borderPaint.strokeWidth = max(1f, 1.5f / viewScale)
         canvas.drawRect(canvasRect, borderPaint)
@@ -781,7 +960,6 @@ class SPenCanvasView(context: Context) : View(context) {
             canvas.drawCircle(hoverCanvasX, hoverCanvasY, r, hoverRingPaint)
             canvas.drawCircle(hoverCanvasX, hoverCanvasY, max(1f / viewScale, r - 1.5f / viewScale), hoverInnerPaint)
         }
-
         canvas.restore()
 
         // Procreate-Style Floating Eyedropper Loupe Ring (drawn in screen coordinates above finger)
@@ -1000,10 +1178,12 @@ class SPenCanvasView(context: Context) : View(context) {
                 maxPointersInGesture = 0
                 emitTelemetry(force = true)
                 parent?.requestDisallowInterceptTouchEvent(false)
+                invalidate()
             } else if (action == MotionEvent.ACTION_CANCEL) {
                 isTransforming = false
                 maxPointersInGesture = 0
                 parent?.requestDisallowInterceptTouchEvent(false)
+                invalidate()
             }
             return true
         }
