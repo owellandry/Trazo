@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.PorterDuffXfermode
@@ -16,24 +17,21 @@ import android.util.LruCache
 import com.trazo.data.model.BrushConfig
 import com.trazo.data.model.BrushNibShape
 import com.trazo.data.model.CanvasProjectData
-import com.trazo.data.model.DrawingLayer
 import com.trazo.data.model.DrawingStroke
 import com.trazo.data.model.StrokePoint
 import java.io.File
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 
-/**
- * Resolution-independent pro brush renderer.
- * Renders both imported raster layers (e.g. Sony Sketch .sktz layers) and vector strokes
- * identically across working preview buffers, gallery thumbnails, timelapse playback/MP4,
- * brush test pad, and full 4K transparent PNG exports.
- */
 /**
  * Continues a stroke that is already partly stamped, so live drawing only paints new points.
  */
@@ -51,18 +49,35 @@ class StrokeRenderCursor {
     }
 }
 
+/**
+ * Resolution-independent pro brush renderer.
+ * Renders both imported raster layers (e.g. Sony Sketch .sktz layers) and vector strokes
+ * identically across working preview buffers, gallery thumbnails, timelapse playback/MP4,
+ * brush test pad, and full 4K transparent PNG exports.
+ *
+ * Uses true continuous tapered-capsule geometry for hard/medium round pens & erasers,
+ * continuous filament lines for oil bristles & graphite cores, smooth multi-stop Gaussian
+ * stamps with exact non-quantized alpha for soft/airbrush tools, and radius-adaptive
+ * stepping so strokes never break into separate circles ("circulitos") at any pressure,
+ * taper, opacity, or speed.
+ */
 object BrushStrokeRenderer {
 
     private val clearXfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
     private val rasterPaintLocal = ThreadLocal<Paint>()
     private val strokePaintLocal = ThreadLocal<Paint>()
+    private val linePaintLocal = ThreadLocal<Paint>()
     private val stampPaintLocal = ThreadLocal<Paint>()
+    private val layerAlphaPaintLocal = ThreadLocal<Paint>()
+    private val ribbonPathLocal = ThreadLocal<Path>()
     private val stampRectLocal = ThreadLocal<RectF>()
-    private val filterLocal = ThreadLocal<HashMap<Int, PorterDuffColorFilter>>()
+    private val ovalRectLocal = ThreadLocal<RectF>()
+    private val boundsRectLocal = ThreadLocal<RectF>()
+    private val rgbFilterLocal = ThreadLocal<HashMap<Int, PorterDuffColorFilter>>()
 
-    private val softStamp by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { radialStamp(coreStop = 0.40f, midAlpha = 0.58f) }
-    private val mediumStamp by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { radialStamp(coreStop = 0.66f, midAlpha = 0.78f) }
-    private val airStamp by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { radialStamp(coreStop = 0.20f, midAlpha = 0.32f) }
+    private val softStamp by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { createSmoothRadialStamp(hardness = 0.28f) }
+    private val mediumStamp by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { createSmoothRadialStamp(hardness = 0.62f) }
+    private val airStamp by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { createGaussianAirStamp() }
 
     // Bounded 28 MB LRU cache for imported raster layer bitmaps so 4K layers never trigger OOM
     private val rasterLayerCache = object : LruCache<String, Bitmap>(28 * 1024) {
@@ -113,11 +128,6 @@ object BrushStrokeRenderer {
     /**
      * Renders an entire project (respecting raster layers, stroke layers, layer opacity,
      * visibility, and alpha transparency) onto [targetCanvas] scaled from native coordinates by [scale].
-     *
-     * @param maxStrokes Optional stroke count cap (used by Timelapse playback & MP4 export)
-     * @param lastStrokePointFraction Optional 0f..1f fraction of points for the final stroke
-     * @param forceTransparentBackground If true, skips drawing the paper background color (pure alpha PNG export)
-     * @param maxVisibleRasterLayers Optional cap for progressive layer reveal in Timelapse on imported artworks
      */
     fun renderProject(
         targetCanvas: Canvas,
@@ -209,22 +219,411 @@ object BrushStrokeRenderer {
         if (pts.isEmpty()) return
 
         val brush = stroke.brush
+        val isEraser = stroke.isEraser || brush.isEraser
+        val baseR = (brush.baseSizePx * 0.5f * scale).coerceAtLeast(0.6f)
+        val strokeSeed = stroke.id.hashCode()
+
+        // Fast, razor-continuous tapered capsule ribbon for hard/medium ROUND pens & erasers
+        if ((isEraser || (brush.nibShape == BrushNibShape.ROUND && brush.hardness >= 0.70f)) &&
+            brush.scatter <= 0.01f
+        ) {
+            renderContinuousRoundRibbon(
+                canvas = canvas,
+                pts = pts,
+                brush = brush,
+                colorArgb = stroke.colorArgb,
+                isEraser = isEraser,
+                scale = scale,
+                baseR = baseR
+            )
+            if (cursor != null) {
+                cursor.segmentIndex = max(0, pts.size - 1)
+                cursor.drewSingleDot = true
+            }
+            return
+        }
+
+        // Continuous filament bristle streaks for Oil Bristle brushes
+        if (!isEraser && brush.nibShape == BrushNibShape.BRISTLE) {
+            renderContinuousBristleStroke(
+                canvas = canvas,
+                pts = pts,
+                brush = brush,
+                colorArgb = stroke.colorArgb,
+                scale = scale,
+                baseR = baseR,
+                strokeSeed = strokeSeed
+            )
+            if (cursor != null) {
+                cursor.segmentIndex = max(0, pts.size - 1)
+                cursor.drewSingleDot = true
+            }
+            return
+        }
+
+        // Seamless uniform-alpha isolation for semi-transparent FLAT_CHISEL ribbons so overlapping
+        // calligraphy ovals never show dark rings along the stroke.
+        val isolateAlphaLayer = !isEraser &&
+            brush.nibShape == BrushNibShape.FLAT_CHISEL &&
+            (brush.opacity < 0.995f || brush.pressureOpacitySensitivity > 0.05f)
+
+        var savedLayerCount = -1
+        val effectiveBrushOpacity: Float
+        if (isolateAlphaLayer) {
+            val avgPressure = computeAveragePressure(pts)
+            val opFromP = (1f - brush.pressureOpacitySensitivity) +
+                brush.pressureOpacitySensitivity * (0.15f + 0.85f * avgPressure)
+            val layerAlpha = (brush.opacity * opFromP).coerceIn(0.02f, 1.0f)
+            val bounds = computeStrokeBounds(pts, scale, pad = baseR * 2.4f + 8f)
+            val lp = obtainLayerAlphaPaint((layerAlpha * 255f).toInt().coerceIn(2, 255))
+            savedLayerCount = canvas.saveLayer(bounds, lp)
+            effectiveBrushOpacity = 1f
+        } else {
+            effectiveBrushOpacity = brush.opacity
+        }
+
+        try {
+            renderAdaptiveContinuousStamps(
+                canvas = canvas,
+                pts = pts,
+                brush = brush,
+                colorArgb = stroke.colorArgb,
+                isEraser = isEraser,
+                scale = scale,
+                baseR = baseR,
+                strokeSeed = strokeSeed,
+                overrideOpaqueFill = isolateAlphaLayer,
+                effectiveOpacity = effectiveBrushOpacity,
+                cursor = cursor
+            )
+        } finally {
+            if (savedLayerCount >= 0) {
+                canvas.restoreToCount(savedLayerCount)
+            }
+        }
+    }
+
+    /**
+     * Renders a true continuous variable-width ribbon composed of exact external-tangent
+     * trapezoids + round joints along a quadratic-smoothed spline.
+     * Eliminates discrete circle beads ("circulitos") and semi-transparent self-overlap rings
+     * at every brush size, pressure, taper, and drawing speed.
+     */
+    private fun renderContinuousRoundRibbon(
+        canvas: Canvas,
+        pts: List<StrokePoint>,
+        brush: BrushConfig,
+        colorArgb: Int,
+        isEraser: Boolean,
+        scale: Float,
+        baseR: Float
+    ) {
+        val paint = obtainStrokePaint()
+        paint.shader = null
+        paint.colorFilter = null
+
+        val r = Color.red(colorArgb)
+        val g = Color.green(colorArgb)
+        val b = Color.blue(colorArgb)
+
+        val avgPressure = computeAveragePressure(pts)
+        val opFromP = (1f - brush.pressureOpacitySensitivity) +
+            brush.pressureOpacitySensitivity * (0.15f + 0.85f * avgPressure)
+        val strokeOpacity = (brush.opacity * opFromP).coerceIn(0.02f, 1.0f)
+        val strokeAlpha = (strokeOpacity * 255f).toInt().coerceIn(2, 255)
+
+        val useAlphaLayer = !isEraser && strokeAlpha < 254
+        var savedLayer = -1
+        if (isEraser) {
+            paint.xfermode = clearXfermode
+            paint.color = Color.argb(strokeAlpha, 0, 0, 0)
+        } else {
+            paint.xfermode = null
+            if (useAlphaLayer) {
+                val bounds = computeStrokeBounds(pts, scale, pad = baseR * 2.4f + 8f)
+                savedLayer = canvas.saveLayer(bounds, obtainLayerAlphaPaint(strokeAlpha))
+                paint.color = Color.argb(255, r, g, b)
+            } else {
+                paint.color = Color.argb(255, r, g, b)
+            }
+        }
+
+        try {
+            if (pts.size == 1) {
+                val p = pts[0]
+                val rad = computeStampRadius(baseR, brush, p.pressure, p.tilt, taperFactor = 1f)
+                canvas.drawCircle(p.x * scale, p.y * scale, rad, paint)
+                return
+            }
+
+            val path = ribbonPathLocal.get() ?: Path().also { ribbonPathLocal.set(it) }
+            val totalSegments = pts.size - 1
+            val smoothFactor = brush.smoothing.coerceIn(0f, 0.95f)
+
+            val first = pts[0]
+            var prevX = first.x * scale
+            var prevY = first.y * scale
+            var prevR = computeStampRadius(
+                baseR = baseR,
+                brush = brush,
+                pressure = first.pressure,
+                tilt = first.tilt,
+                taperFactor = computeTaper(0f, brush.taper)
+            )
+            canvas.drawCircle(prevX, prevY, prevR, paint)
+
+            for (i in 0 until totalSegments) {
+                val p0 = pts[i]
+                val p1 = pts[i + 1]
+                val prev = if (i > 0) pts[i - 1] else p0
+                val next = if (i + 2 < pts.size) pts[i + 2] else p1
+
+                val x0 = p0.x * scale
+                val y0 = p0.y * scale
+                val x1 = p1.x * scale
+                val y1 = p1.y * scale
+                val segDist = hypot(x1 - x0, y1 - y0)
+                if (segDist < 0.01f) continue
+
+                val ctrlX = ((x0 + x1) * 0.5f) + ((x0 - prev.x * scale) - (next.x * scale - x1)) * (0.12f * smoothFactor)
+                val ctrlY = ((y0 + y1) * 0.5f) + ((y0 - prev.y * scale) - (next.y * scale - y1)) * (0.12f * smoothFactor)
+
+                // Subdivide curve segments smoothly so fast sweeping strokes have silky curvature
+                val targetSubLen = max(2.0f, min(8.0f, baseR * 0.45f))
+                val steps = ceil((segDist / targetSubLen).toDouble()).toInt().coerceIn(1, 24)
+
+                for (s in 1..steps) {
+                    val t = s.toFloat() / steps.toFloat()
+                    val invT = 1f - t
+                    val sx = (invT * invT * x0) + (2f * invT * t * ctrlX) + (t * t * x1)
+                    val sy = (invT * invT * y0) + (2f * invT * t * ctrlY) + (t * t * y1)
+                    val interpPressure = p0.pressure + (p1.pressure - p0.pressure) * t
+                    val interpTilt = p0.tilt + (p1.tilt - p0.tilt) * t
+                    val globalProgress = (i + t) / totalSegments.toFloat()
+                    val sr = computeStampRadius(
+                        baseR = baseR,
+                        brush = brush,
+                        pressure = interpPressure,
+                        tilt = interpTilt,
+                        taperFactor = computeTaper(globalProgress, brush.taper)
+                    )
+
+                    drawTaperedCapsule(canvas, path, paint, prevX, prevY, prevR, sx, sy, sr)
+                    prevX = sx
+                    prevY = sy
+                    prevR = sr
+                }
+            }
+        } finally {
+            if (savedLayer >= 0) {
+                canvas.restoreToCount(savedLayer)
+            }
+            paint.xfermode = null
+        }
+    }
+
+    /**
+     * Draws an exact external-tangent trapezoid connecting circle (x0, y0, r0) and (x1, y1, r1),
+     * capped with circle (x1, y1, r1) so the joint into the next segment is seamless.
+     */
+    private fun drawTaperedCapsule(
+        canvas: Canvas,
+        path: Path,
+        paint: Paint,
+        x0: Float,
+        y0: Float,
+        r0: Float,
+        x1: Float,
+        y1: Float,
+        r1: Float
+    ) {
+        val dx = x1 - x0
+        val dy = y1 - y0
+        val dist = hypot(dx, dy)
+        if (dist <= 0.01f) {
+            if (r1 > r0) canvas.drawCircle(x1, y1, r1, paint)
+            return
+        }
+        if (dist <= abs(r1 - r0) + 0.02f) {
+            if (r1 >= r0) canvas.drawCircle(x1, y1, r1, paint)
+            return
+        }
+
+        val ux = dx / dist
+        val uy = dy / dist
+        val px = -uy
+        val py = ux
+
+        val sinTheta = ((r0 - r1) / dist).coerceIn(-0.999f, 0.999f)
+        val cosTheta = sqrt(max(0f, 1f - sinTheta * sinTheta))
+
+        val nxL = ux * sinTheta + px * cosTheta
+        val nyL = uy * sinTheta + py * cosTheta
+        val nxR = ux * sinTheta - px * cosTheta
+        val nyR = uy * sinTheta - py * cosTheta
+
+        path.rewind()
+        path.moveTo(x0 + nxL * r0, y0 + nyL * r0)
+        path.lineTo(x1 + nxL * r1, y1 + nyL * r1)
+        path.lineTo(x1 + nxR * r1, y1 + nyR * r1)
+        path.lineTo(x0 + nxR * r0, y0 + nyR * r0)
+        path.close()
+
+        canvas.drawPath(path, paint)
+        canvas.drawCircle(x1, y1, r1, paint)
+    }
+
+    /**
+     * Renders continuous multi-filament oil paint bristles by connecting each filament's
+     * positions with round-capped line segments instead of stamping disconnected circles.
+     */
+    private fun renderContinuousBristleStroke(
+        canvas: Canvas,
+        pts: List<StrokePoint>,
+        brush: BrushConfig,
+        colorArgb: Int,
+        scale: Float,
+        baseR: Float,
+        strokeSeed: Int
+    ) {
+        val linePaint = obtainLinePaint()
+        linePaint.shader = null
+        linePaint.colorFilter = null
+        linePaint.xfermode = null
+
+        val r = Color.red(colorArgb)
+        val g = Color.green(colorArgb)
+        val b = Color.blue(colorArgb)
+        val bristleCount = 7
+
+        if (pts.size == 1) {
+            val p = pts[0]
+            val rad = computeStampRadius(baseR, brush, p.pressure, p.tilt, 1f)
+            val fillPaint = obtainStrokePaint()
+            fillPaint.xfermode = null
+            fillPaint.shader = null
+            val alpha = computeStampAlpha(brush, p.pressure)
+            val cx = p.x * scale
+            val cy = p.y * scale
+            for (k in 0 until bristleCount) {
+                val normPos = (k / (bristleCount - 1f)) * 2f - 1f
+                val bx = cx + normPos * rad * 0.85f
+                val br = max(0.8f, rad * (0.20f + 0.12f * (1f - abs(normPos))))
+                fillPaint.color = Color.argb((alpha * 0.8f).toInt().coerceIn(4, 255), r, g, b)
+                canvas.drawCircle(bx, cy, br, fillPaint)
+            }
+            return
+        }
+
+        val prevBx = FloatArray(bristleCount)
+        val prevBy = FloatArray(bristleCount)
+        var hasPrev = false
+
+        val totalSegments = pts.size - 1
+        val smoothFactor = brush.smoothing.coerceIn(0f, 0.95f)
+        val nibAngleRad = Math.toRadians(brush.nibAngleDeg.toDouble()).toFloat() * 0.3f
+
+        // Per-filament deterministic opacity & jitter for consistent oil streaks along the stroke
+        val bristleAlphaMult = FloatArray(bristleCount) { k ->
+            0.55f + 0.45f * hashFloat(strokeSeed + k * 71)
+        }
+        val bristleOffsetJitter = FloatArray(bristleCount) { k ->
+            (hashFloat(strokeSeed + k * 131) - 0.5f) * 0.22f
+        }
+
+        for (i in 0 until totalSegments) {
+            val p0 = pts[i]
+            val p1 = pts[i + 1]
+            val prev = if (i > 0) pts[i - 1] else p0
+            val next = if (i + 2 < pts.size) pts[i + 2] else p1
+
+            val x0 = p0.x * scale
+            val y0 = p0.y * scale
+            val x1 = p1.x * scale
+            val y1 = p1.y * scale
+            val segDist = hypot(x1 - x0, y1 - y0)
+            if (segDist < 0.01f) continue
+
+            val travelAngle = atan2(y1 - y0, x1 - x0)
+            val baseAngle = travelAngle + nibAngleRad
+            val perpX = -sin(baseAngle)
+            val perpY = cos(baseAngle)
+
+            val ctrlX = ((x0 + x1) * 0.5f) + ((x0 - prev.x * scale) - (next.x * scale - x1)) * (0.12f * smoothFactor)
+            val ctrlY = ((y0 + y1) * 0.5f) + ((y0 - prev.y * scale) - (next.y * scale - y1)) * (0.12f * smoothFactor)
+
+            val subLen = max(2.5f, baseR * 0.4f)
+            val steps = ceil((segDist / subLen).toDouble()).toInt().coerceIn(1, 16)
+
+            for (s in 0..steps) {
+                if (s == 0 && hasPrev) continue
+                val t = s.toFloat() / steps.toFloat()
+                val invT = 1f - t
+                val sx = (invT * invT * x0) + (2f * invT * t * ctrlX) + (t * t * x1)
+                val sy = (invT * invT * y0) + (2f * invT * t * ctrlY) + (t * t * y1)
+                val interpPressure = p0.pressure + (p1.pressure - p0.pressure) * t
+                val interpTilt = p0.tilt + (p1.tilt - p0.tilt) * t
+                val globalProgress = (i + t) / totalSegments.toFloat()
+                val rad = computeStampRadius(baseR, brush, interpPressure, interpTilt, computeTaper(globalProgress, brush.taper))
+                val baseAlpha = computeStampAlpha(brush, interpPressure)
+
+                for (k in 0 until bristleCount) {
+                    val normPos = (k / (bristleCount - 1f)) * 2f - 1f
+                    val offset = (normPos + bristleOffsetJitter[k]) * rad * 0.9f
+                    val bx = sx + perpX * offset
+                    val by = sy + perpY * offset
+                    if (hasPrev) {
+                        val bristleWidth = max(1.4f, rad * 2f * (0.22f + 0.13f * (1f - abs(normPos))))
+                        val alpha = (baseAlpha * bristleAlphaMult[k]).toInt().coerceIn(4, 255)
+                        linePaint.strokeWidth = bristleWidth
+                        linePaint.color = Color.argb(alpha, r, g, b)
+                        canvas.drawLine(prevBx[k], prevBy[k], bx, by, linePaint)
+                    }
+                    prevBx[k] = bx
+                    prevBy[k] = by
+                }
+                hasPrev = true
+            }
+        }
+    }
+
+    /**
+     * Radius-adaptive continuous stamp renderer for Soft Round, Airbrush/Watercolor,
+     * Calligraphy Chisel, Textured Graphite Pencil, and Charcoal Spray.
+     * Dynamically scales step distance to the ACTUAL current stamp radius (never leaving
+     * gaps when pressure/taper narrows the tip!) and connects graphite cores continuously.
+     */
+    private fun renderAdaptiveContinuousStamps(
+        canvas: Canvas,
+        pts: List<StrokePoint>,
+        brush: BrushConfig,
+        colorArgb: Int,
+        isEraser: Boolean,
+        scale: Float,
+        baseR: Float,
+        strokeSeed: Int,
+        overrideOpaqueFill: Boolean,
+        effectiveOpacity: Float,
+        cursor: StrokeRenderCursor?
+    ) {
         val paint = obtainStrokePaint()
         paint.shader = null
         paint.colorFilter = null
         paint.alpha = 255
-        if (stroke.isEraser || brush.isEraser) {
+        if (isEraser) {
             paint.xfermode = clearXfermode
             paint.color = Color.BLACK
         } else {
             paint.xfermode = null
-            paint.color = stroke.colorArgb
+            paint.color = colorArgb
         }
 
-        val baseR = (brush.baseSizePx * 0.5f * scale).coerceAtLeast(0.6f)
-        val stepPx = max(0.8f, brush.baseSizePx * brush.spacing.coerceIn(0.05f, 1.0f) * scale)
-        val strokeSeed = stroke.id.hashCode()
-        val isEraser = stroke.isEraser || brush.isEraser
+        val linePaint = obtainLinePaint()
+        linePaint.shader = null
+        linePaint.colorFilter = null
+        linePaint.xfermode = null
+
+        val maxConfiguredStepPx = max(0.6f, brush.baseSizePx * brush.spacing.coerceIn(0.05f, 1.0f) * scale)
 
         // Single dot tap
         if (pts.size == 1) {
@@ -234,7 +633,7 @@ object BrushStrokeRenderer {
                 canvas = canvas,
                 paint = paint,
                 brush = brush,
-                colorArgb = stroke.colorArgb,
+                colorArgb = colorArgb,
                 isEraser = isEraser,
                 cx = p.x * scale,
                 cy = p.y * scale,
@@ -244,7 +643,10 @@ object BrushStrokeRenderer {
                 orientation = p.orientation,
                 travelAngleRad = 0f,
                 taperFactor = 1f,
-                stampSeed = strokeSeed
+                stampSeed = strokeSeed,
+                overrideOpaqueFill = overrideOpaqueFill,
+                effectiveOpacity = effectiveOpacity,
+                flowScale = 1f
             )
             if (cursor != null) {
                 cursor.drewSingleDot = true
@@ -257,11 +659,17 @@ object BrushStrokeRenderer {
         var stampCounter = cursor?.stampCounter ?: 0
         var leftoverDist = cursor?.leftoverDist ?: 0f
         var i = (cursor?.segmentIndex ?: 0).coerceIn(0, totalSegments)
+        val smoothFactor = brush.smoothing.coerceIn(0f, 0.95f)
+        val r = Color.red(colorArgb)
+        val g = Color.green(colorArgb)
+        val b = Color.blue(colorArgb)
+
+        var prevCoreX = Float.NaN
+        var prevCoreY = Float.NaN
 
         while (i < totalSegments) {
             val p0 = pts[i]
             val p1 = pts[i + 1]
-            // Midpoint quadratic smoothing for silky organic curves
             val prev = if (i > 0) pts[i - 1] else p0
             val next = if (i + 2 < pts.size) pts[i + 2] else p1
 
@@ -272,15 +680,11 @@ object BrushStrokeRenderer {
 
             val segDist = hypot(x1 - x0, y1 - y0)
             if (segDist < 0.01f) {
-                leftoverDist = 0f
                 i++
                 continue
             }
 
             val travelAngle = atan2(y1 - y0, x1 - x0)
-            val smoothFactor = brush.smoothing.coerceIn(0f, 0.95f)
-
-            // Control point derived from neighboring tangent
             val ctrlX = ((x0 + x1) * 0.5f) + ((x0 - prev.x * scale) - (next.x * scale - x1)) * (0.12f * smoothFactor)
             val ctrlY = ((y0 + y1) * 0.5f) + ((y0 - prev.y * scale) - (next.y * scale - y1)) * (0.12f * smoothFactor)
 
@@ -294,17 +698,41 @@ object BrushStrokeRenderer {
                 val interpPressure = p0.pressure + (p1.pressure - p0.pressure) * t
                 val interpTilt = p0.tilt + (p1.tilt - p0.tilt) * t
                 val interpOrient = p0.orientation + (p1.orientation - p0.orientation) * t
-
-                // Smooth taper at stroke start and end
                 val globalProgress = (i + t) / totalSegments.toFloat()
                 val taperFactor = computeTaper(globalProgress, brush.taper)
+
+                val currentRadius = computeStampRadius(baseR, brush, interpPressure, interpTilt, taperFactor)
+
+                // Compute radius-adaptive step so tapered tips & light strokes NEVER separate into circles
+                val adaptiveStep = computeAdaptiveStepPx(brush, currentRadius, maxConfiguredStepPx)
+
+                // Normalize airbrush/soft flow slightly when adaptive stepping is denser than nominal
+                val flowScale = if (brush.nibShape == BrushNibShape.AIRBRUSH_SOFT ||
+                    (brush.nibShape == BrushNibShape.ROUND && brush.hardness < 0.70f)
+                ) {
+                    (adaptiveStep / max(0.65f, currentRadius * 0.34f)).coerceIn(0.24f, 1.0f)
+                } else {
+                    1f
+                }
+
+                // Draw continuous graphite pencil core line so pencil feels organic and never dotted
+                if (!isEraser && brush.nibShape == BrushNibShape.TEXTURED_GRAIN) {
+                    if (!prevCoreX.isNaN()) {
+                        val coreAlpha = (computeStampAlpha(brush, interpPressure) * 0.42f).toInt().coerceIn(4, 255)
+                        linePaint.strokeWidth = max(1.0f, currentRadius * 1.45f)
+                        linePaint.color = Color.argb(coreAlpha, r, g, b)
+                        canvas.drawLine(prevCoreX, prevCoreY, sx, sy, linePaint)
+                    }
+                    prevCoreX = sx
+                    prevCoreY = sy
+                }
 
                 drawNibStamp(
                     canvas = canvas,
                     paint = paint,
                     brush = brush,
-                    colorArgb = stroke.colorArgb,
-                    isEraser = stroke.isEraser || brush.isEraser,
+                    colorArgb = colorArgb,
+                    isEraser = isEraser,
                     cx = sx,
                     cy = sy,
                     baseRadius = baseR,
@@ -313,13 +741,16 @@ object BrushStrokeRenderer {
                     orientation = interpOrient,
                     travelAngleRad = travelAngle,
                     taperFactor = taperFactor,
-                    stampSeed = strokeSeed xor (stampCounter * 7919)
+                    stampSeed = strokeSeed xor (stampCounter * 7919),
+                    overrideOpaqueFill = overrideOpaqueFill,
+                    effectiveOpacity = effectiveOpacity,
+                    flowScale = flowScale
                 )
 
                 stampCounter++
-                distAlong += stepPx
+                distAlong += adaptiveStep
             }
-            leftoverDist = distAlong - segDist
+            leftoverDist = max(0f, distAlong - segDist)
             i++
         }
         if (cursor != null) {
@@ -328,6 +759,89 @@ object BrushStrokeRenderer {
             cursor.stampCounter = stampCounter
             cursor.drewSingleDot = true
         }
+    }
+
+    private fun computeAdaptiveStepPx(
+        brush: BrushConfig,
+        currentRadius: Float,
+        maxConfiguredStepPx: Float
+    ): Float {
+        return when (brush.nibShape) {
+            BrushNibShape.FLAT_CHISEL -> {
+                val minor = max(0.9f, currentRadius * (0.28f + 0.25f * (1f - brush.hardness)))
+                min(maxConfiguredStepPx, max(0.45f, minor * 0.42f))
+            }
+            BrushNibShape.AIRBRUSH_SOFT -> {
+                min(maxConfiguredStepPx, max(0.65f, currentRadius * 0.14f))
+            }
+            BrushNibShape.ROUND -> {
+                min(maxConfiguredStepPx, max(0.50f, currentRadius * 0.14f))
+            }
+            BrushNibShape.TEXTURED_GRAIN -> {
+                min(maxConfiguredStepPx, max(0.75f, currentRadius * 0.30f))
+            }
+            BrushNibShape.SPRAY_SCATTER -> {
+                min(maxConfiguredStepPx, max(0.9f, currentRadius * 0.38f))
+            }
+            BrushNibShape.BRISTLE -> {
+                min(maxConfiguredStepPx, max(0.7f, currentRadius * 0.25f))
+            }
+        }
+    }
+
+    private fun computeStampRadius(
+        baseR: Float,
+        brush: BrushConfig,
+        pressure: Float,
+        tilt: Float,
+        taperFactor: Float
+    ): Float {
+        val pNorm = pressure.coerceIn(0.05f, 1.0f)
+        val sizeFromPressure = (1f - brush.pressureSizeSensitivity) +
+            brush.pressureSizeSensitivity * (0.22f + 0.88f * pNorm)
+        val tiltNorm = (tilt / (PI.toFloat() * 0.5f)).coerceIn(0f, 1f)
+        val tiltExpansion = 1f + (tiltNorm * brush.tiltSensitivity * 1.15f)
+        return (baseR * sizeFromPressure * taperFactor * tiltExpansion).coerceAtLeast(0.5f)
+    }
+
+    private fun computeStampAlpha(brush: BrushConfig, pressure: Float): Int {
+        val pNorm = pressure.coerceIn(0.05f, 1.0f)
+        val opFromPressure = (1f - brush.pressureOpacitySensitivity) +
+            brush.pressureOpacitySensitivity * (0.15f + 0.85f * pNorm)
+        val finalOpacity = (brush.opacity * opFromPressure).coerceIn(0.02f, 1.0f)
+        return (finalOpacity * 255f).toInt().coerceIn(2, 255)
+    }
+
+    private fun computeAveragePressure(pts: List<StrokePoint>): Float {
+        if (pts.isEmpty()) return 0.72f
+        val step = max(1, pts.size / 16)
+        var sum = 0f
+        var count = 0
+        var idx = 0
+        while (idx < pts.size) {
+            sum += pts[idx].pressure.coerceIn(0.05f, 1.0f)
+            count++
+            idx += step
+        }
+        return if (count > 0) sum / count else 0.72f
+    }
+
+    private fun computeStrokeBounds(pts: List<StrokePoint>, scale: Float, pad: Float): RectF {
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        for (p in pts) {
+            val x = p.x * scale
+            val y = p.y * scale
+            if (x < minX) minX = x
+            if (y < minY) minY = y
+            if (x > maxX) maxX = x
+            if (y > maxY) maxY = y
+        }
+        val rect = boundsRectLocal.get() ?: RectF().also { boundsRectLocal.set(it) }
+        rect.set(minX - pad, minY - pad, maxX + pad, maxY + pad)
+        return rect
     }
 
     private fun computeTaper(progress: Float, taperStrength: Float): Float {
@@ -353,17 +867,20 @@ object BrushStrokeRenderer {
         orientation: Float,
         travelAngleRad: Float,
         taperFactor: Float,
-        stampSeed: Int
+        stampSeed: Int,
+        overrideOpaqueFill: Boolean,
+        effectiveOpacity: Float,
+        flowScale: Float
     ) {
         val pNorm = pressure.coerceIn(0.05f, 1.0f)
-        val sizeFromPressure = (1f - brush.pressureSizeSensitivity) + brush.pressureSizeSensitivity * (0.22f + 0.88f * pNorm)
-        val tiltNorm = (tilt / (PI.toFloat() * 0.5f)).coerceIn(0f, 1f)
-        val tiltExpansion = 1f + (tiltNorm * brush.tiltSensitivity * 1.15f)
+        val radius = computeStampRadius(baseRadius, brush, pressure, tilt, taperFactor)
 
-        val radius = (baseRadius * sizeFromPressure * taperFactor * tiltExpansion).coerceAtLeast(0.5f)
-
-        val opFromPressure = (1f - brush.pressureOpacitySensitivity) + brush.pressureOpacitySensitivity * (0.15f + 0.85f * pNorm)
-        val finalOpacity = (brush.opacity * opFromPressure).coerceIn(0.02f, 1.0f)
+        val opFromPressure = if (overrideOpaqueFill) {
+            1f
+        } else {
+            (1f - brush.pressureOpacitySensitivity) + brush.pressureOpacitySensitivity * (0.15f + 0.85f * pNorm)
+        }
+        val finalOpacity = if (overrideOpaqueFill) 1f else (effectiveOpacity * opFromPressure).coerceIn(0.02f, 1.0f)
 
         // Deterministic scatter offset
         val scatterOffset = if (brush.scatter > 0.01f) radius * brush.scatter * 1.4f else 0f
@@ -385,10 +902,10 @@ object BrushStrokeRenderer {
 
         when (brush.nibShape) {
             BrushNibShape.ROUND -> {
-                if (!isEraser && brush.hardness < 0.82f && radius > 2.5f) {
-                    val softAlpha = (baseAlpha * 0.85f).toInt().coerceIn(2, 255)
-                    val stamp = if (brush.hardness < 0.45f) softStamp else mediumStamp
-                    drawTintedStamp(canvas, stamp, drawX, drawY, radius, Color.argb(softAlpha, r, g, b))
+                if (brush.hardness < 0.70f && radius > 2.0f) {
+                    val softAlpha = (baseAlpha * 0.75f * flowScale).toInt().coerceIn(2, 255)
+                    val stamp = if (brush.hardness < 0.40f) softStamp else mediumStamp
+                    drawTintedStamp(canvas, stamp, drawX, drawY, radius * 1.08f, r, g, b, softAlpha)
                 } else {
                     paint.shader = null
                     paint.color = Color.argb(baseAlpha, r, g, b)
@@ -400,64 +917,52 @@ object BrushStrokeRenderer {
                 paint.shader = null
                 paint.color = Color.argb(baseAlpha, r, g, b)
                 val angleDeg = brush.nibAngleDeg + Math.toDegrees(orientation.toDouble()).toFloat() * brush.tiltSensitivity * 0.35f
+                val oval = ovalRectLocal.get() ?: RectF().also { ovalRectLocal.set(it) }
+                val major = radius * 1.35f
+                val minor = max(1.0f, radius * (0.28f + 0.25f * (1f - brush.hardness)))
+                oval.set(-major, -minor, major, minor)
                 canvas.save()
                 canvas.translate(drawX, drawY)
                 canvas.rotate(angleDeg)
-                val major = radius * 1.35f
-                val minor = max(1.0f, radius * (0.28f + 0.25f * (1f - brush.hardness)))
-                canvas.drawOval(RectF(-major, -minor, major, minor), paint)
+                canvas.drawOval(oval, paint)
                 canvas.restore()
             }
 
             BrushNibShape.AIRBRUSH_SOFT -> {
-                val flowAlpha = (baseAlpha * 0.45f).toInt().coerceIn(2, 255)
+                val flowAlpha = (baseAlpha * 0.36f * flowScale).toInt().coerceIn(1, 255)
                 drawTintedStamp(
                     canvas = canvas,
                     stamp = airStamp,
                     cx = drawX,
                     cy = drawY,
-                    radius = max(1.5f, radius * 1.25f),
-                    colorArgb = Color.argb(flowAlpha, r, g, b)
+                    radius = max(1.5f, radius * 1.30f),
+                    r = r,
+                    g = g,
+                    b = b,
+                    alpha = flowAlpha
                 )
             }
 
             BrushNibShape.TEXTURED_GRAIN -> {
                 paint.shader = null
-                // Soft pencil core + deterministic graphite grain speckles
-                val coreAlpha = (baseAlpha * 0.36f).toInt().coerceIn(2, 255)
-                paint.color = Color.argb(coreAlpha, r, g, b)
-                canvas.drawCircle(drawX, drawY, radius * 0.85f, paint)
-
-                val grainCount = (4 + (radius * 0.65f).toInt()).coerceIn(4, 14)
-                val grainAlpha = (baseAlpha * 0.75f).toInt().coerceIn(4, 255)
+                // Continuous core line is already drawn along the path; overlay crisp graphite grain
+                val grainCount = (5 + (radius * 0.65f).toInt()).coerceIn(5, 16)
+                val grainAlpha = (baseAlpha * 0.70f).toInt().coerceIn(4, 255)
                 paint.color = Color.argb(grainAlpha, r, g, b)
                 for (k in 0 until grainCount) {
                     val s = stampSeed + k * 997
                     val ang = hashFloat(s) * 2f * PI.toFloat()
                     val dist = hashFloat(s + 13) * radius
-                    val dotR = max(0.6f, radius * (0.12f + hashFloat(s + 29) * 0.18f))
+                    val dotR = max(0.55f, radius * (0.10f + hashFloat(s + 29) * 0.16f))
                     canvas.drawCircle(drawX + cos(ang) * dist, drawY + sin(ang) * dist, dotR, paint)
                 }
             }
 
             BrushNibShape.BRISTLE -> {
+                // Handled by renderContinuousBristleStroke
                 paint.shader = null
-                val bristleCount = 7
-                val baseAngle = travelAngleRad + Math.toRadians(brush.nibAngleDeg.toDouble()).toFloat() * 0.3f
-                val perpX = -sin(baseAngle)
-                val perpY = cos(baseAngle)
-
-                for (k in 0 until bristleCount) {
-                    val normPos = (k / (bristleCount - 1f)) * 2f - 1f // -1..1
-                    val jitter = (hashFloat(stampSeed + k * 131) - 0.5f) * 0.22f
-                    val offset = (normPos + jitter) * radius * 0.9f
-                    val bx = drawX + perpX * offset
-                    val by = drawY + perpY * offset
-                    val bristleR = max(0.8f, radius * (0.20f + 0.12f * (1f - kotlin.math.abs(normPos))))
-                    val bristleAlpha = (baseAlpha * (0.55f + 0.45f * hashFloat(stampSeed + k * 71))).toInt().coerceIn(4, 255)
-                    paint.color = Color.argb(bristleAlpha, r, g, b)
-                    canvas.drawCircle(bx, by, bristleR, paint)
-                }
+                paint.color = Color.argb(baseAlpha, r, g, b)
+                canvas.drawCircle(drawX, drawY, radius, paint)
             }
 
             BrushNibShape.SPRAY_SCATTER -> {
@@ -466,7 +971,6 @@ object BrushStrokeRenderer {
                 for (k in 0 until particleCount) {
                     val s = stampSeed + k * 577
                     val ang = hashFloat(s) * 2f * PI.toFloat()
-                    // Cluster more densely near center
                     val radial = hashFloat(s + 19) * hashFloat(s + 37) * radius * 1.45f
                     val pSize = max(0.7f, radius * (0.09f + hashFloat(s + 53) * 0.22f))
                     val pAlpha = (baseAlpha * (0.35f + 0.65f * hashFloat(s + 79))).toInt().coerceIn(4, 255)
@@ -505,49 +1009,112 @@ object BrushStrokeRenderer {
         }
     }
 
-    private fun radialStamp(coreStop: Float, midAlpha: Float): Bitmap {
+    private fun obtainLinePaint(): Paint {
+        return linePaintLocal.get() ?: Paint(Paint.ANTI_ALIAS_FLAG).also {
+            it.style = Paint.Style.STROKE
+            it.strokeCap = Paint.Cap.ROUND
+            it.strokeJoin = Paint.Join.ROUND
+            linePaintLocal.set(it)
+        }
+    }
+
+    private fun obtainLayerAlphaPaint(alpha: Int): Paint {
+        val p = layerAlphaPaintLocal.get() ?: Paint(Paint.ANTI_ALIAS_FLAG).also {
+            layerAlphaPaintLocal.set(it)
+        }
+        p.alpha = alpha.coerceIn(0, 255)
+        return p
+    }
+
+    /**
+     * Smooth 12-stop feathered radial disc (zero harsh inner circle ring).
+     */
+    private fun createSmoothRadialStamp(hardness: Float): Bitmap {
         val size = 128
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         val radius = size * 0.5f
-        val mid = (255f * midAlpha).toInt().coerceIn(0, 255)
-        paint.shader = RadialGradient(
-            radius,
-            radius,
-            radius,
-            intArrayOf(Color.WHITE, Color.argb(mid, 255, 255, 255), Color.TRANSPARENT),
-            floatArrayOf(0f, coreStop.coerceIn(0.05f, 0.9f), 1f),
-            Shader.TileMode.CLAMP
-        )
+        val stopsCount = 12
+        val colors = IntArray(stopsCount)
+        val stops = FloatArray(stopsCount)
+        val h = hardness.coerceIn(0.05f, 0.92f)
+        for (i in 0 until stopsCount) {
+            val t = i.toFloat() / (stopsCount - 1f)
+            stops[i] = t
+            val alphaF = if (t <= h) {
+                1f
+            } else {
+                val u = ((t - h) / (1f - h)).coerceIn(0f, 1f)
+                // Quintic smoothstep falloff to 0 for butter-smooth feathered blending
+                val s = 1f - (u * u * u * (u * (u * 6f - 15f) + 10f))
+                s.coerceIn(0f, 1f)
+            }
+            colors[i] = Color.argb((alphaF * 255f).toInt().coerceIn(0, 255), 255, 255, 255)
+        }
+        paint.shader = RadialGradient(radius, radius, radius, colors, stops, Shader.TileMode.CLAMP)
         canvas.drawCircle(radius, radius, radius, paint)
         bitmap.density = Bitmap.DENSITY_NONE
         return bitmap
     }
 
+    /**
+     * Pure Gaussian bell radial stamp for Airbrush & Watercolor wash — blends smoothly with
+     * zero visible circular edge or inner ring.
+     */
+    private fun createGaussianAirStamp(): Bitmap {
+        val size = 128
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val radius = size * 0.5f
+        val stopsCount = 14
+        val colors = IntArray(stopsCount)
+        val stops = FloatArray(stopsCount)
+        val edgeVal = exp(-4.5)
+        for (i in 0 until stopsCount) {
+            val t = i.toFloat() / (stopsCount - 1f)
+            stops[i] = t
+            val raw = exp(-4.5 * t * t)
+            val norm = ((raw - edgeVal) / (1.0 - edgeVal)).toFloat().coerceIn(0f, 1f)
+            colors[i] = Color.argb((norm * 255f).toInt().coerceIn(0, 255), 255, 255, 255)
+        }
+        paint.shader = RadialGradient(radius, radius, radius, colors, stops, Shader.TileMode.CLAMP)
+        canvas.drawCircle(radius, radius, radius, paint)
+        bitmap.density = Bitmap.DENSITY_NONE
+        return bitmap
+    }
+
+    /**
+     * Draws a tinted radial stamp using an exact RGB-only ColorFilter and continuous Paint.alpha
+     * (no quantized alpha steps, so low-opacity airbrush & watercolor never band or vanish).
+     */
     private fun drawTintedStamp(
         canvas: Canvas,
         stamp: Bitmap,
         cx: Float,
         cy: Float,
         radius: Float,
-        colorArgb: Int
+        r: Int,
+        g: Int,
+        b: Int,
+        alpha: Int
     ) {
         val paint = stampPaintLocal.get() ?: Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).also {
             stampPaintLocal.set(it)
         }
-        paint.colorFilter = filterFor(colorArgb)
+        paint.colorFilter = rgbFilterFor(r, g, b)
+        paint.alpha = alpha.coerceIn(1, 255)
         val rect = stampRectLocal.get() ?: RectF().also { stampRectLocal.set(it) }
         rect.set(cx - radius, cy - radius, cx + radius, cy + radius)
         canvas.drawBitmap(stamp, null, rect, paint)
     }
 
-    private fun filterFor(color: Int): PorterDuffColorFilter {
-        val steppedAlpha = ((Color.alpha(color) / 16) * 16).coerceIn(0, 255)
-        val key = Color.argb(steppedAlpha, Color.red(color), Color.green(color), Color.blue(color))
-        val map = filterLocal.get() ?: HashMap<Int, PorterDuffColorFilter>(32).also { filterLocal.set(it) }
+    private fun rgbFilterFor(r: Int, g: Int, b: Int): PorterDuffColorFilter {
+        val rgbKey = Color.rgb(r, g, b)
+        val map = rgbFilterLocal.get() ?: HashMap<Int, PorterDuffColorFilter>(32).also { rgbFilterLocal.set(it) }
         if (map.size > 48) map.clear()
-        return map.getOrPut(key) { PorterDuffColorFilter(key, PorterDuff.Mode.SRC_IN) }
+        return map.getOrPut(rgbKey) { PorterDuffColorFilter(rgbKey, PorterDuff.Mode.SRC_IN) }
     }
 
     private fun hashFloat(seed: Int): Float {
