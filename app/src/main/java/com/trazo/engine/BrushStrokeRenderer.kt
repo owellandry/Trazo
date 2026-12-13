@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
 import android.graphics.Rect
@@ -33,10 +34,35 @@ import kotlin.math.sin
  * identically across working preview buffers, gallery thumbnails, timelapse playback/MP4,
  * brush test pad, and full 4K transparent PNG exports.
  */
+/**
+ * Continues a stroke that is already partly stamped, so live drawing only paints new points.
+ */
+class StrokeRenderCursor {
+    var segmentIndex: Int = 0
+    var leftoverDist: Float = 0f
+    var stampCounter: Int = 0
+    var drewSingleDot: Boolean = false
+
+    fun reset() {
+        segmentIndex = 0
+        leftoverDist = 0f
+        stampCounter = 0
+        drewSingleDot = false
+    }
+}
+
 object BrushStrokeRenderer {
 
     private val clearXfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
-    private val rasterDrawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val rasterPaintLocal = ThreadLocal<Paint>()
+    private val strokePaintLocal = ThreadLocal<Paint>()
+    private val stampPaintLocal = ThreadLocal<Paint>()
+    private val stampRectLocal = ThreadLocal<RectF>()
+    private val filterLocal = ThreadLocal<HashMap<Int, PorterDuffColorFilter>>()
+
+    private val softStamp by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { radialStamp(coreStop = 0.40f, midAlpha = 0.58f) }
+    private val mediumStamp by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { radialStamp(coreStop = 0.66f, midAlpha = 0.78f) }
+    private val airStamp by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { radialStamp(coreStop = 0.20f, midAlpha = 0.32f) }
 
     // Bounded 28 MB LRU cache for imported raster layer bitmaps so 4K layers never trigger OOM
     private val rasterLayerCache = object : LruCache<String, Bitmap>(28 * 1024) {
@@ -50,36 +76,38 @@ object BrushStrokeRenderer {
     }
 
     private fun loadRasterBitmap(path: String, targetW: Int, targetH: Int): Bitmap? {
-        val file = File(path)
-        if (!file.exists() || file.length() == 0L) return null
-        val maxDim = max(targetW, targetH).coerceIn(256, 4096)
-        val bucket = when {
-            maxDim <= 512 -> 512
-            maxDim <= 1024 -> 1024
-            maxDim <= 2048 -> 2048
-            else -> 4096
-        }
-        val cacheKey = "${path}_$bucket"
-        rasterLayerCache.get(cacheKey)?.let { cached ->
-            if (!cached.isRecycled) return cached
-        }
+        synchronized(rasterLayerCache) {
+            val file = File(path)
+            if (!file.exists() || file.length() == 0L) return null
+            val maxDim = max(targetW, targetH).coerceIn(256, 4096)
+            val bucket = when {
+                maxDim <= 512 -> 512
+                maxDim <= 1024 -> 1024
+                maxDim <= 2048 -> 2048
+                else -> 4096
+            }
+            val cacheKey = "${path}_$bucket"
+            rasterLayerCache.get(cacheKey)?.let { cached ->
+                if (!cached.isRecycled) return cached
+            }
 
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
-        var sampleSize = 1
-        while ((bounds.outWidth / (sampleSize * 2)) >= bucket && (bounds.outHeight / (sampleSize * 2)) >= bucket) {
-            sampleSize *= 2
-        }
+            var sampleSize = 1
+            while ((bounds.outWidth / (sampleSize * 2)) >= bucket && (bounds.outHeight / (sampleSize * 2)) >= bucket) {
+                sampleSize *= 2
+            }
 
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = runCatching { BitmapFactory.decodeFile(path, decodeOpts) }.getOrNull() ?: return null
+            rasterLayerCache.put(cacheKey, decoded)
+            return decoded
         }
-        val decoded = runCatching { BitmapFactory.decodeFile(path, decodeOpts) }.getOrNull() ?: return null
-        rasterLayerCache.put(cacheKey, decoded)
-        return decoded
     }
 
     /**
@@ -140,7 +168,7 @@ object BrushStrokeRenderer {
                     val bmp = loadRasterBitmap(rasterPath, targetW, targetH)
                     if (bmp != null && !bmp.isRecycled) {
                         val srcRect = Rect(0, 0, bmp.width, bmp.height)
-                        targetCanvas.drawBitmap(bmp, srcRect, destRect, rasterDrawPaint)
+                        targetCanvas.drawBitmap(bmp, srcRect, destRect, rasterPaint())
                     }
                 }
                 if (layerStrokes != null) {
@@ -166,42 +194,47 @@ object BrushStrokeRenderer {
         canvas: Canvas,
         stroke: DrawingStroke,
         scale: Float = 1f,
-        pointFraction: Float = 1f
+        pointFraction: Float = 1f,
+        cursor: StrokeRenderCursor? = null
     ) {
         val rawPoints = stroke.points
         if (rawPoints.isEmpty()) return
 
-        val activeCount = if (pointFraction >= 0.999f) {
+        val activeCount = if (cursor != null || pointFraction >= 0.999f) {
             rawPoints.size
         } else {
             max(1, (rawPoints.size * pointFraction).toInt())
         }
         val pts = if (activeCount == rawPoints.size) rawPoints else rawPoints.subList(0, activeCount)
+        if (pts.isEmpty()) return
 
         val brush = stroke.brush
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            if (stroke.isEraser || brush.isEraser) {
-                xfermode = clearXfermode
-                color = Color.BLACK
-            } else {
-                color = stroke.colorArgb
-            }
+        val paint = obtainStrokePaint()
+        paint.shader = null
+        paint.colorFilter = null
+        if (stroke.isEraser || brush.isEraser) {
+            paint.xfermode = clearXfermode
+            paint.color = Color.BLACK
+        } else {
+            paint.xfermode = null
+            paint.color = stroke.colorArgb
         }
 
         val baseR = (brush.baseSizePx * 0.5f * scale).coerceAtLeast(0.6f)
         val stepPx = max(0.8f, brush.baseSizePx * brush.spacing.coerceIn(0.05f, 1.0f) * scale)
         val strokeSeed = stroke.id.hashCode()
+        val isEraser = stroke.isEraser || brush.isEraser
 
         // Single dot tap
         if (pts.size == 1) {
+            if (cursor != null && cursor.drewSingleDot) return
             val p = pts[0]
             drawNibStamp(
                 canvas = canvas,
                 paint = paint,
                 brush = brush,
                 colorArgb = stroke.colorArgb,
-                isEraser = stroke.isEraser || brush.isEraser,
+                isEraser = isEraser,
                 cx = p.x * scale,
                 cy = p.y * scale,
                 baseRadius = baseR,
@@ -212,14 +245,19 @@ object BrushStrokeRenderer {
                 taperFactor = 1f,
                 stampSeed = strokeSeed
             )
+            if (cursor != null) {
+                cursor.drewSingleDot = true
+                cursor.segmentIndex = 0
+            }
             return
         }
 
         val totalSegments = pts.size - 1
-        var stampCounter = 0
-        var leftoverDist = 0f
+        var stampCounter = cursor?.stampCounter ?: 0
+        var leftoverDist = cursor?.leftoverDist ?: 0f
+        var i = (cursor?.segmentIndex ?: 0).coerceIn(0, totalSegments)
 
-        for (i in 0 until totalSegments) {
+        while (i < totalSegments) {
             val p0 = pts[i]
             val p1 = pts[i + 1]
             // Midpoint quadratic smoothing for silky organic curves
@@ -232,7 +270,11 @@ object BrushStrokeRenderer {
             val y1 = p1.y * scale
 
             val segDist = hypot(x1 - x0, y1 - y0)
-            if (segDist < 0.01f) continue
+            if (segDist < 0.01f) {
+                leftoverDist = 0f
+                i++
+                continue
+            }
 
             val travelAngle = atan2(y1 - y0, x1 - x0)
             val smoothFactor = brush.smoothing.coerceIn(0f, 0.95f)
@@ -277,6 +319,13 @@ object BrushStrokeRenderer {
                 distAlong += stepPx
             }
             leftoverDist = distAlong - segDist
+            i++
+        }
+        if (cursor != null) {
+            cursor.segmentIndex = i
+            cursor.leftoverDist = leftoverDist
+            cursor.stampCounter = stampCounter
+            cursor.drewSingleDot = true
         }
     }
 
@@ -334,22 +383,10 @@ object BrushStrokeRenderer {
 
         when (brush.nibShape) {
             BrushNibShape.ROUND -> {
-                if (brush.hardness < 0.82f && radius > 2.5f) {
+                if (!isEraser && brush.hardness < 0.82f && radius > 2.5f) {
                     val softAlpha = (baseAlpha * 0.85f).toInt().coerceIn(2, 255)
-                    val stopCore = brush.hardness.coerceIn(0.05f, 0.85f)
-                    paint.shader = RadialGradient(
-                        drawX, drawY, radius,
-                        intArrayOf(
-                            Color.argb(softAlpha, r, g, b),
-                            Color.argb((softAlpha * 0.65f).toInt(), r, g, b),
-                            Color.argb(0, r, g, b)
-                        ),
-                        floatArrayOf(0f, stopCore, 1f),
-                        Shader.TileMode.CLAMP
-                    )
-                    paint.alpha = 255
-                    canvas.drawCircle(drawX, drawY, radius, paint)
-                    paint.shader = null
+                    val stamp = if (brush.hardness < 0.45f) softStamp else mediumStamp
+                    drawTintedStamp(canvas, stamp, drawX, drawY, radius, Color.argb(softAlpha, r, g, b))
                 } else {
                     paint.shader = null
                     paint.color = Color.argb(baseAlpha, r, g, b)
@@ -372,20 +409,14 @@ object BrushStrokeRenderer {
 
             BrushNibShape.AIRBRUSH_SOFT -> {
                 val flowAlpha = (baseAlpha * 0.45f).toInt().coerceIn(2, 255)
-                val midStop = (0.15f + brush.hardness * 0.55f).coerceIn(0.15f, 0.75f)
-                paint.shader = RadialGradient(
-                    drawX, drawY, max(1.5f, radius * 1.25f),
-                    intArrayOf(
-                        Color.argb(flowAlpha, r, g, b),
-                        Color.argb((flowAlpha * 0.4f).toInt(), r, g, b),
-                        Color.argb(0, r, g, b)
-                    ),
-                    floatArrayOf(0f, midStop, 1f),
-                    Shader.TileMode.CLAMP
+                drawTintedStamp(
+                    canvas = canvas,
+                    stamp = airStamp,
+                    cx = drawX,
+                    cy = drawY,
+                    radius = max(1.5f, radius * 1.25f),
+                    colorArgb = Color.argb(flowAlpha, r, g, b)
                 )
-                paint.alpha = 255
-                canvas.drawCircle(drawX, drawY, radius * 1.25f, paint)
-                paint.shader = null
             }
 
             BrushNibShape.TEXTURED_GRAIN -> {
@@ -457,6 +488,63 @@ object BrushStrokeRenderer {
         val canvas = Canvas(bitmap)
         renderProject(canvas, project, scale)
         return bitmap
+    }
+
+    private fun rasterPaint(): Paint {
+        return rasterPaintLocal.get() ?: Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).also {
+            rasterPaintLocal.set(it)
+        }
+    }
+
+    private fun obtainStrokePaint(): Paint {
+        return strokePaintLocal.get() ?: Paint(Paint.ANTI_ALIAS_FLAG).also {
+            it.style = Paint.Style.FILL
+            strokePaintLocal.set(it)
+        }
+    }
+
+    private fun radialStamp(coreStop: Float, midAlpha: Float): Bitmap {
+        val size = 128
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val radius = size * 0.5f
+        val mid = (255f * midAlpha).toInt().coerceIn(0, 255)
+        paint.shader = RadialGradient(
+            radius,
+            radius,
+            radius,
+            intArrayOf(Color.WHITE, Color.argb(mid, 255, 255, 255), Color.TRANSPARENT),
+            floatArrayOf(0f, coreStop.coerceIn(0.05f, 0.9f), 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(radius, radius, radius, paint)
+        return bitmap
+    }
+
+    private fun drawTintedStamp(
+        canvas: Canvas,
+        stamp: Bitmap,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        colorArgb: Int
+    ) {
+        val paint = stampPaintLocal.get() ?: Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).also {
+            stampPaintLocal.set(it)
+        }
+        paint.colorFilter = filterFor(colorArgb)
+        val rect = stampRectLocal.get() ?: RectF().also { stampRectLocal.set(it) }
+        rect.set(cx - radius, cy - radius, cx + radius, cy + radius)
+        canvas.drawBitmap(stamp, null, rect, paint)
+    }
+
+    private fun filterFor(color: Int): PorterDuffColorFilter {
+        val steppedAlpha = ((Color.alpha(color) / 16) * 16).coerceIn(0, 255)
+        val key = Color.argb(steppedAlpha, Color.red(color), Color.green(color), Color.blue(color))
+        val map = filterLocal.get() ?: HashMap<Int, PorterDuffColorFilter>(32).also { filterLocal.set(it) }
+        if (map.size > 48) map.clear()
+        return map.getOrPut(key) { PorterDuffColorFilter(key, PorterDuff.Mode.SRC_IN) }
     }
 
     private fun hashFloat(seed: Int): Float {

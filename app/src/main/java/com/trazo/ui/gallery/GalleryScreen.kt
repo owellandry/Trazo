@@ -86,6 +86,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.trazo.R
 import com.trazo.data.db.ArtworkEntity
 import com.trazo.data.model.BackgroundChoice
@@ -1057,10 +1058,10 @@ private fun PortfolioArtworkItem(
                 .fillMaxWidth()
                 .aspectRatio(0.95f)
                 .shadow(
-                    elevation = 10.dp,
+                    elevation = 2.dp,
                     shape = frameShape,
-                    ambientColor = Color.Black.copy(alpha = 0.65f),
-                    spotColor = Color.Black.copy(alpha = 0.75f)
+                    ambientColor = Color.Black.copy(alpha = 0.45f),
+                    spotColor = Color.Black.copy(alpha = 0.55f)
                 )
                 .clip(frameShape)
                 .background(StudioCanvasBackdrop)
@@ -1088,8 +1089,10 @@ private fun PortfolioArtworkItem(
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(thumbFile)
+                        .size(512, 512)
+                        .precision(Precision.INEXACT)
                         .memoryCacheKey("${artwork.id}_${artwork.updatedAt}")
-                        .crossfade(true)
+                        .crossfade(false)
                         .build(),
                     contentDescription = artwork.title,
                     contentScale = ContentScale.Fit,

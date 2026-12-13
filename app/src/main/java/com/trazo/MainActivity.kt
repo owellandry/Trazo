@@ -56,14 +56,6 @@ private fun TrazoStudioApp(
     viewModel: StudioViewModel = viewModel()
 ) {
     val navController = rememberNavController()
-    val galleryState by viewModel.galleryState.collectAsStateWithLifecycle()
-    val brushes by viewModel.brushes.collectAsStateWithLifecycle()
-    val canvasState by viewModel.canvasState.collectAsStateWithLifecycle()
-    val isExporting by viewModel.exporting.collectAsStateWithLifecycle()
-    val exportResult by viewModel.lastExportResult.collectAsStateWithLifecycle()
-    val sketchImportProgress by viewModel.sketchImportProgress.collectAsStateWithLifecycle()
-    val mp4ExportProgress by viewModel.mp4ExportProgress.collectAsStateWithLifecycle()
-
     var exportingArtwork by remember { mutableStateOf<ArtworkEntity?>(null) }
 
     NavHost(
@@ -71,6 +63,8 @@ private fun TrazoStudioApp(
         startDestination = TrazoRoutes.GALLERY
     ) {
         composable(TrazoRoutes.GALLERY) {
+            val galleryState by viewModel.galleryState.collectAsStateWithLifecycle()
+            val sketchImportProgress by viewModel.sketchImportProgress.collectAsStateWithLifecycle()
             GalleryScreen(
                 state = galleryState,
                 sketchImportProgress = sketchImportProgress,
@@ -110,10 +104,13 @@ private fun TrazoStudioApp(
             arguments = listOf(navArgument("artworkId") { type = NavType.StringType })
         ) { backStackEntry ->
             val artworkId = backStackEntry.arguments?.getString("artworkId") ?: return@composable
+            val canvasState by viewModel.canvasState.collectAsStateWithLifecycle()
+            val brushes by viewModel.brushes.collectAsStateWithLifecycle()
 
             CanvasScreen(
                 state = canvasState,
                 brushes = brushes,
+                stylusTelemetry = viewModel.stylusTelemetry,
                 onBack = {
                     viewModel.saveNow {
                         navController.popBackStack()
@@ -156,6 +153,8 @@ private fun TrazoStudioApp(
         }
 
         composable(TrazoRoutes.BRUSH_STUDIO) {
+            val brushes by viewModel.brushes.collectAsStateWithLifecycle()
+            val canvasState by viewModel.canvasState.collectAsStateWithLifecycle()
             BrushStudioScreen(
                 brushes = brushes,
                 activeBrushId = canvasState.activeBrush.id,
@@ -171,6 +170,8 @@ private fun TrazoStudioApp(
             arguments = listOf(navArgument("artworkId") { type = NavType.StringType })
         ) { backStackEntry ->
             val artworkId = backStackEntry.arguments?.getString("artworkId") ?: return@composable
+            val exportResult by viewModel.lastExportResult.collectAsStateWithLifecycle()
+            val mp4ExportProgress by viewModel.mp4ExportProgress.collectAsStateWithLifecycle()
 
             TimelapseScreen(
                 artworkId = artworkId,
@@ -194,6 +195,8 @@ private fun TrazoStudioApp(
     }
 
     exportingArtwork?.let { target ->
+        val isExporting by viewModel.exporting.collectAsStateWithLifecycle()
+        val exportResult by viewModel.lastExportResult.collectAsStateWithLifecycle()
         ExportPngModalSheet(
             artwork = target,
             isExporting = isExporting,

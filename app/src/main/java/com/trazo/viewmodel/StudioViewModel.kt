@@ -80,7 +80,6 @@ data class CanvasSessionState(
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val isSaving: Boolean = false,
-    val stylusTelemetry: StylusTelemetry = StylusTelemetry(),
     val memoryTelemetry: MemoryTelemetry? = null
 )
 
@@ -134,6 +133,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _canvasState = MutableStateFlow(CanvasSessionState())
     val canvasState: StateFlow<CanvasSessionState> = _canvasState.asStateFlow()
+
+    private val _stylusTelemetry = MutableStateFlow(StylusTelemetry())
+    val stylusTelemetry: StateFlow<StylusTelemetry> = _stylusTelemetry.asStateFlow()
 
     private val _exporting = MutableStateFlow(false)
     val exporting: StateFlow<Boolean> = _exporting.asStateFlow()
@@ -371,7 +373,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateStylusTelemetry(telemetry: StylusTelemetry) {
-        _canvasState.update { it.copy(stylusTelemetry = telemetry) }
+        if (_stylusTelemetry.value == telemetry) return
+        _stylusTelemetry.value = telemetry
     }
 
     fun refreshMemoryTelemetry() {
@@ -459,45 +462,48 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private fun scheduleAutoSave() {
         autoSaveJob?.cancel()
         autoSaveJob = viewModelScope.launch {
-            delay(800)
-            persistCurrentProject()
+            delay(700)
+            persistCurrentProject(refreshThumbnail = false)
         }
     }
 
     fun saveNow(onSaved: (() -> Unit)? = null) {
         autoSaveJob?.cancel()
         viewModelScope.launch {
-            persistCurrentProject()
-            onSaved?.invoke()
+            persistCurrentProject(refreshThumbnail = true, onJournalSaved = onSaved)
         }
     }
 
-    private suspend fun persistCurrentProject() {
+    private suspend fun persistCurrentProject(
+        refreshThumbnail: Boolean,
+        onJournalSaved: (() -> Unit)? = null
+    ) {
         val art = _canvasState.value.artwork ?: return
         val proj = _canvasState.value.project ?: return
-        _canvasState.update { it.copy(isSaving = true) }
+        val thumbFile = java.io.File(art.thumbnailPath)
+        val thumbMissing = art.thumbnailPath.isBlank() || !thumbFile.exists() || thumbFile.length() == 0L
+        val wantThumb = refreshThumbnail || thumbMissing
         try {
+            if (onJournalSaved != null) {
+                repository.saveProjectAndThumbnail(art.id, proj, null)
+                onJournalSaved()
+            }
+            if (!wantThumb) {
+                if (onJournalSaved == null) {
+                    repository.saveProjectAndThumbnail(art.id, proj, null)
+                }
+                return
+            }
             val thumb = withContext(Dispatchers.Default) {
-                BrushStrokeRenderer.renderThumbnail(proj, maxDimension = 512)
+                BrushStrokeRenderer.renderThumbnail(proj, maxDimension = 320)
             }
             try {
                 repository.saveProjectAndThumbnail(art.id, proj, thumb)
             } finally {
                 if (!thumb.isRecycled) thumb.recycle()
             }
-            val updatedEntity = repository.getArtwork(art.id)
-            val mem = updatedEntity?.let {
-                MemoryBudgetManager.snapshotTelemetry(proj.widthPx, proj.heightPx, it.storageBytes)
-            }
-            _canvasState.update {
-                it.copy(
-                    artwork = updatedEntity ?: it.artwork,
-                    memoryTelemetry = mem ?: it.memoryTelemetry,
-                    isSaving = false
-                )
-            }
         } catch (_: Exception) {
-            _canvasState.update { it.copy(isSaving = false) }
+            // The journal write already ran before a thumbnail failure when leaving the canvas.
         }
     }
 

@@ -69,7 +69,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -114,6 +116,7 @@ private enum class TabletDockTab(val label: String) {
 fun CanvasScreen(
     state: CanvasSessionState,
     brushes: List<BrushConfig>,
+    stylusTelemetry: StateFlow<StylusTelemetry>,
     onBack: () -> Unit,
     onStrokeCommitted: (DrawingStroke) -> Unit,
     onUndo: () -> Unit,
@@ -292,40 +295,16 @@ fun CanvasScreen(
                                     border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.08f)),
                                     modifier = Modifier.testTag("canvas_reset_zoom")
                                 ) {
-                                    Text(
-                                        text = "${state.stylusTelemetry.zoomPercent}%",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = InkSecondary,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
-                                    )
+                                    TelemetryZoomLabel(stylusTelemetry)
                                 }
 
-                                if (state.stylusTelemetry.rotationDeg != 0 || state.stylusTelemetry.isFlippedHorizontal) {
-                                    Surface(
-                                        onClick = {
-                                            canvasViewRef?.resetRotationOnly()
-                                            showGestureFeedback("Rotación restablecida · 0°")
-                                        },
-                                        color = StylusTealContainer.copy(alpha = 0.55f),
-                                        shape = RoundedCornerShape(7.dp),
-                                        border = BorderStroke(0.8.dp, StylusTeal.copy(alpha = 0.45f)),
-                                        modifier = Modifier.testTag("canvas_reset_rotation")
-                                    ) {
-                                        val rotLabel = buildString {
-                                            if (state.stylusTelemetry.rotationDeg != 0) append("${state.stylusTelemetry.rotationDeg}°")
-                                            if (state.stylusTelemetry.isFlippedHorizontal) {
-                                                if (isNotEmpty()) append(" ")
-                                                append("⇄")
-                                            }
-                                        }
-                                        Text(
-                                            text = rotLabel,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = StylusTeal,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
-                                        )
+                                TelemetryRotationChip(
+                                    telemetry = stylusTelemetry,
+                                    onClick = {
+                                        canvasViewRef?.resetRotationOnly()
+                                        showGestureFeedback("Rotación restablecida · 0°")
                                     }
-                                }
+                                )
                             }
                         }
 
@@ -500,7 +479,7 @@ fun CanvasScreen(
                                             }
                                         )
                                         DropdownMenuItem(
-                                            text = { Text(if (state.stylusTelemetry.isFlippedHorizontal) "Quitar espejo horizontal" else "Voltear lienzo (Espejo H)") },
+                                            text = { TelemetryFlipLabel(stylusTelemetry) },
                                             leadingIcon = { Icon(Icons.Default.Flip, contentDescription = null, tint = StylusTeal) },
                                             onClick = {
                                                 overflowExpanded = false
@@ -803,23 +782,10 @@ fun CanvasScreen(
                                 }
                             }
 
-                            if (state.stylusOnlyMode || (state.stylusTelemetry.isStylusDetected && state.stylusTelemetry.pressure > 0f)) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(1.dp)
-                                        .height(14.dp)
-                                        .background(StudioBorderSubtle)
-                                )
-                                Text(
-                                    text = if (state.stylusTelemetry.pressure > 0f) {
-                                        "S-PEN ${(state.stylusTelemetry.pressure * 100).toInt()}%"
-                                    } else {
-                                        "S-PEN"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = StylusTeal
-                                )
-                            }
+                            TelemetryStylusLabel(
+                                telemetry = stylusTelemetry,
+                                stylusOnlyMode = state.stylusOnlyMode
+                            )
                         }
                     }
                 }
@@ -964,4 +930,75 @@ fun CanvasScreen(
             onDismiss = { showGesturesDialog = false }
         )
     }
+}
+
+@Composable
+private fun TelemetryZoomLabel(telemetry: StateFlow<StylusTelemetry>) {
+    val sample by telemetry.collectAsStateWithLifecycle()
+    Text(
+        text = "${sample.zoomPercent}%",
+        style = MaterialTheme.typography.labelSmall,
+        color = InkSecondary,
+        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+    )
+}
+
+@Composable
+private fun TelemetryRotationChip(
+    telemetry: StateFlow<StylusTelemetry>,
+    onClick: () -> Unit
+) {
+    val sample by telemetry.collectAsStateWithLifecycle()
+    if (sample.rotationDeg == 0 && !sample.isFlippedHorizontal) return
+    Surface(
+        onClick = onClick,
+        color = StylusTealContainer.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(7.dp),
+        border = BorderStroke(0.8.dp, StylusTeal.copy(alpha = 0.45f)),
+        modifier = Modifier.testTag("canvas_reset_rotation")
+    ) {
+        val rotLabel = buildString {
+            if (sample.rotationDeg != 0) append("${sample.rotationDeg}°")
+            if (sample.isFlippedHorizontal) {
+                if (isNotEmpty()) append(" ")
+                append("⇄")
+            }
+        }
+        Text(
+            text = rotLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = StylusTeal,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun TelemetryFlipLabel(telemetry: StateFlow<StylusTelemetry>) {
+    val sample by telemetry.collectAsStateWithLifecycle()
+    Text(if (sample.isFlippedHorizontal) "Quitar espejo horizontal" else "Voltear lienzo (Espejo H)")
+}
+
+@Composable
+private fun TelemetryStylusLabel(
+    telemetry: StateFlow<StylusTelemetry>,
+    stylusOnlyMode: Boolean
+) {
+    val sample by telemetry.collectAsStateWithLifecycle()
+    if (!stylusOnlyMode && !(sample.isStylusDetected && sample.pressure > 0f)) return
+    Box(
+        modifier = Modifier
+            .width(1.dp)
+            .height(14.dp)
+            .background(StudioBorderSubtle)
+    )
+    Text(
+        text = if (sample.pressure > 0f) {
+            "S-PEN ${(sample.pressure * 100).toInt()}%"
+        } else {
+            "S-PEN"
+        },
+        style = MaterialTheme.typography.labelSmall,
+        color = StylusTeal
+    )
 }
