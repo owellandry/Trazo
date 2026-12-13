@@ -8,7 +8,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.PorterDuff
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.os.Handler
@@ -24,7 +24,6 @@ import com.trazo.data.model.DrawingStroke
 import com.trazo.data.model.StrokePoint
 import com.trazo.engine.BrushStrokeRenderer
 import com.trazo.engine.MemoryBudgetManager
-import com.trazo.engine.StrokeRenderCursor
 import com.trazo.engine.WorkingBufferSpec
 import java.util.UUID
 import kotlin.math.abs
@@ -98,12 +97,6 @@ class SPenCanvasView(context: Context) : View(context) {
     private var renderThread: HandlerThread? = null
     private var renderHandler: Handler? = null
 
-    private var liveBitmap: Bitmap? = null
-    private var liveCanvas: Canvas? = null
-    private val liveCursor = StrokeRenderCursor()
-    private var liveHoldsUnbakedInk: Boolean = false
-    private val liveBlitPaint = Paint(Paint.FILTER_BITMAP_FLAG)
-
     // Full 2D Matrix Viewport Transform:
     // canvas center -> screen (viewCenterX, viewCenterY), scaled, optionally flipped H, rotated 360°
     private var viewScale = 1f
@@ -116,6 +109,8 @@ class SPenCanvasView(context: Context) : View(context) {
     private val canvasToScreenMatrix = Matrix()
     private val screenToCanvasMatrix = Matrix()
     private val tempPoint = FloatArray(2)
+    private val bitmapSrc = Rect()
+    private val bitmapDst = RectF()
 
     // Active stroke state
     private var isDrawingStroke = false
@@ -202,8 +197,6 @@ class SPenCanvasView(context: Context) : View(context) {
     private val loupeRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
     }
-    private val drawMatrix = Matrix()
-
     init {
         isFocusable = true
         isFocusableInTouchMode = true
@@ -281,11 +274,6 @@ class SPenCanvasView(context: Context) : View(context) {
         committedCanvas = null
         committedBitmap?.let { if (!it.isRecycled) it.recycle() }
         committedBitmap = null
-        liveCanvas = null
-        liveBitmap?.let { if (!it.isRecycled) it.recycle() }
-        liveBitmap = null
-        liveCursor.reset()
-        liveHoldsUnbakedInk = false
         bakedStrokeCount = 0
         bakedAheadIds.clear()
         pendingBake.clear()
@@ -329,6 +317,7 @@ class SPenCanvasView(context: Context) : View(context) {
         val spec = MemoryBudgetManager.computeWorkingBuffer(nativeW, nativeH)
         bufferSpec = spec
         val bmp = Bitmap.createBitmap(spec.bufferWidth, spec.bufferHeight, Bitmap.Config.ARGB_8888)
+        bmp.density = Bitmap.DENSITY_NONE
         committedBitmap = bmp
         committedCanvas = Canvas(bmp)
     }
@@ -394,9 +383,7 @@ class SPenCanvasView(context: Context) : View(context) {
             bakedAheadIds.clear()
             absorbPendingCoveredBy(project)
             lastRenderedRevision = revision
-            if (flushPendingBake()) {
-                syncLiveAfterBake()
-            }
+            flushPendingBake()
             invalidate()
             return
         }
@@ -408,6 +395,7 @@ class SPenCanvasView(context: Context) : View(context) {
         val scale = spec.scaleFromNative
         ensureRenderThread().post {
             val rendered = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+            rendered.density = Bitmap.DENSITY_NONE
             BrushStrokeRenderer.renderProject(
                 targetCanvas = Canvas(rendered),
                 project = project,
@@ -459,7 +447,6 @@ class SPenCanvasView(context: Context) : View(context) {
                         return@post
                     }
                 }
-                syncLiveAfterBake()
                 invalidate()
             }
         }
@@ -502,69 +489,6 @@ class SPenCanvasView(context: Context) : View(context) {
         renderThread = thread
         renderHandler = handler
         return handler
-    }
-
-    private fun ensureLiveBuffer() {
-        val spec = bufferSpec ?: return
-        val current = liveBitmap
-        if (current != null && !current.isRecycled &&
-            current.width == spec.bufferWidth && current.height == spec.bufferHeight
-        ) {
-            return
-        }
-        if (current != null && !current.isRecycled) current.recycle()
-        val created = Bitmap.createBitmap(spec.bufferWidth, spec.bufferHeight, Bitmap.Config.ARGB_8888)
-        liveBitmap = created
-        liveCanvas = Canvas(created)
-        liveCursor.reset()
-    }
-
-    private fun clearLiveOverlay() {
-        liveCanvas?.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-        liveCursor.reset()
-        liveHoldsUnbakedInk = false
-    }
-
-    private fun syncLiveAfterBake() {
-        if (isDrawingStroke && activePoints.isNotEmpty()) {
-            clearLiveOverlay()
-            renderLiveIncrement()
-        } else {
-            clearLiveOverlay()
-        }
-    }
-
-    private fun renderLiveIncrement() {
-        val spec = bufferSpec ?: return
-        val brush = activeStrokeBrush ?: activeBrush ?: return
-        if (activePoints.isEmpty()) return
-        ensureLiveBuffer()
-        val canvas = liveCanvas ?: return
-        val preview = if (activeStrokeIsEraser) {
-            DrawingStroke(
-                id = activeStrokeId,
-                layerId = activeLayerId,
-                brush = brush.copy(isEraser = false, opacity = 0.45f),
-                colorArgb = Color.argb(140, 54, 209, 220),
-                isEraser = false,
-                points = activePoints
-            )
-        } else {
-            DrawingStroke(
-                id = activeStrokeId,
-                layerId = activeLayerId,
-                brush = brush,
-                colorArgb = activeColorArgb,
-                isEraser = false,
-                points = activePoints
-            )
-        }
-        BrushStrokeRenderer.renderStroke(
-            canvas = canvas,
-            stroke = preview,
-            scale = spec.scaleFromNative,
-            cursor = liveCursor
-        )
     }
 
     private fun fitCanvasToView() {
@@ -663,17 +587,38 @@ class SPenCanvasView(context: Context) : View(context) {
         canvas.save()
         canvas.clipRect(canvasRect)
 
-        // Committed artwork and the in-progress stroke are both buffer-sized bitmaps.
-        // onDraw only blits them; new stamps are added off this path.
-        drawMatrix.reset()
-        val invScale = 1f / spec.scaleFromNative
-        drawMatrix.setScale(invScale, invScale)
+        // The working buffer is displayed with one scale on both axes so round nibs stay round.
         if (bmp != null && !bmp.isRecycled) {
-            canvas.drawBitmap(bmp, drawMatrix, bitmapPaint)
+            val invScale = 1f / spec.scaleFromNative
+            bitmapDst.set(0f, 0f, bmp.width * invScale, bmp.height * invScale)
+            bitmapSrc.set(0, 0, bmp.width, bmp.height)
+            canvas.drawBitmap(bmp, bitmapSrc, bitmapDst, bitmapPaint)
         }
-        val live = liveBitmap
-        if (live != null && !live.isRecycled) {
-            canvas.drawBitmap(live, drawMatrix, liveBlitPaint)
+
+        if (isDrawingStroke && activePoints.isNotEmpty()) {
+            val brush = activeStrokeBrush ?: activeBrush
+            if (brush != null) {
+                val liveStroke = if (activeStrokeIsEraser) {
+                    DrawingStroke(
+                        id = activeStrokeId,
+                        layerId = activeLayerId,
+                        brush = brush.copy(isEraser = false, opacity = 0.45f),
+                        colorArgb = Color.argb(140, 54, 209, 220),
+                        isEraser = false,
+                        points = activePoints
+                    )
+                } else {
+                    DrawingStroke(
+                        id = activeStrokeId,
+                        layerId = activeLayerId,
+                        brush = brush,
+                        colorArgb = activeColorArgb,
+                        isEraser = false,
+                        points = activePoints
+                    )
+                }
+                BrushStrokeRenderer.renderStroke(canvas = canvas, stroke = liveStroke, scale = 1f)
+            }
         }
 
         canvas.restore()
@@ -899,13 +844,7 @@ class SPenCanvasView(context: Context) : View(context) {
                 activeStrokeIsEraser = isEraserOverride || brush.isEraser || stylusEraserActive
 
                 activePoints.clear()
-                if (liveHoldsUnbakedInk) {
-                    liveCursor.reset()
-                } else {
-                    clearLiveOverlay()
-                }
                 appendPointerSample(event, 0, isStylus)
-                renderLiveIncrement()
 
                 if (gestureSettings.longPressEyedropper && !activeStrokeIsEraser) {
                     uiHandler.removeCallbacks(longPressEyedropperRunnable)
@@ -935,8 +874,7 @@ class SPenCanvasView(context: Context) : View(context) {
                     if (appendIfMoved(StrokePoint(hx, hy, hPressure, hTilt, hOrient))) addedPoint = true
                 }
                 if (appendPointerSample(event, idx, isStylus)) addedPoint = true
-                if (addedPoint) renderLiveIncrement()
-                invalidate()
+                if (addedPoint) invalidate()
             }
 
             MotionEvent.ACTION_UP -> {
@@ -1080,17 +1018,13 @@ class SPenCanvasView(context: Context) : View(context) {
                 timestampMs = System.currentTimeMillis()
             )
             val canvas = committedCanvas
-            val live = liveBitmap
-            val canBlit = !activeStrokeIsEraser && strokeBakesOnFlattenedTop(committed.layerId)
-            // The live overlay already contains this stroke. Blit it instead of stamping again.
-            if (canBlit && canvas != null && live != null && !live.isRecycled && !fullRenderInFlight) {
-                canvas.drawBitmap(live, 0f, 0f, liveBlitPaint)
+            val canBake = !activeStrokeIsEraser && strokeBakesOnFlattenedTop(committed.layerId)
+            val scale = bufferSpec?.scaleFromNative ?: 1f
+            if (canBake && canvas != null && !fullRenderInFlight) {
+                BrushStrokeRenderer.renderStroke(canvas, committed, scale = scale)
                 bakedAheadIds.add(committed.id)
-                clearLiveOverlay()
             } else {
                 pendingBake.add(committed)
-                liveHoldsUnbakedInk = true
-                liveCursor.reset()
             }
             onStrokeCommitted?.invoke(committed)
         }
@@ -1107,11 +1041,6 @@ class SPenCanvasView(context: Context) : View(context) {
         activePointerId = MotionEvent.INVALID_POINTER_ID
         activePoints.clear()
         lastPressure = 0f
-        if (liveHoldsUnbakedInk) {
-            liveCursor.reset()
-        } else {
-            clearLiveOverlay()
-        }
         invalidate()
     }
 

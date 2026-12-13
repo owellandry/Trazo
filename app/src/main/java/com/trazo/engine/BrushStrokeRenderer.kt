@@ -521,6 +521,7 @@ object BrushStrokeRenderer {
             Shader.TileMode.CLAMP
         )
         canvas.drawCircle(radius, radius, radius, paint)
+        bitmap.density = Bitmap.DENSITY_NONE
         return bitmap
     }
 
