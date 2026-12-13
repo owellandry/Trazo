@@ -10,7 +10,6 @@ import android.graphics.RectF
 import java.io.File
 import java.util.BitSet
 import kotlin.math.abs
-import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -24,8 +23,8 @@ object BucketFillEngine {
     private const val COLOR_TOLERANCE = 66
     private const val ALPHA_TOLERANCE = 24
     private const val FILL_EDGE_OVERLAP_PIXELS = 1
-    private const val MAX_EDGE_OVERLAP_PIXELS = 128
-    private const val FILL_WORK_EDGE = 1024
+    private const val CONTOUR_ALPHA = 96
+    private const val FILL_WORK_EDGE = 2048
     private const val MAX_STACK_ENTRIES = 4_000_000
 
     fun createFillBitmap(
@@ -33,8 +32,7 @@ object BucketFillEngine {
         referenceScale: Float,
         canvasX: Float,
         canvasY: Float,
-        fillColorArgb: Int,
-        outlineWidthNativePx: Float
+        fillColorArgb: Int
     ): Bitmap? {
         if (Color.alpha(fillColorArgb) == 0 ||
             reference.isRecycled || reference.width <= 0 || reference.height <= 0 ||
@@ -43,9 +41,8 @@ object BucketFillEngine {
 
         val width = reference.width
         val height = reference.height
-        // Scanline fill cost grows with pixel count. A 1024px working copy is the same
-        // approach used by fast paint-bucket ports (span fill on a reduced buffer), and the
-        // mask is stretched back to the canvas when the layer is drawn.
+        // Only shrink very large buffers. Filtering is off so the edge is not blurred
+        // and then painted solid on the next fill.
         val longest = max(width, height)
         val workScale = if (longest > FILL_WORK_EDGE) FILL_WORK_EDGE.toFloat() / longest else 1f
         val work = if (workScale < 0.999f) {
@@ -53,7 +50,7 @@ object BucketFillEngine {
                 reference,
                 max(1, (width * workScale).roundToInt()),
                 max(1, (height * workScale).roundToInt()),
-                true
+                false
             )
         } else {
             null
@@ -65,8 +62,7 @@ object BucketFillEngine {
                 canvasX,
                 canvasY,
                 referenceScale * workScale,
-                fillColorArgb,
-                outlineWidthNativePx
+                fillColorArgb
             )
         } finally {
             if (work != null && !work.isRecycled) work.recycle()
@@ -78,8 +74,7 @@ object BucketFillEngine {
         canvasX: Float,
         canvasY: Float,
         pixelScale: Float,
-        fillColorArgb: Int,
-        outlineWidthNativePx: Float
+        fillColorArgb: Int
     ): Bitmap? {
         val width = source.width
         val height = source.height
@@ -93,9 +88,8 @@ object BucketFillEngine {
         val seed = pixels[startY * width + startX]
         val visited = floodRegion(pixels, width, height, startX, startY, seed)
         if (visited.isEmpty) return null
-        val overlapPixels = ceil(outlineWidthNativePx.coerceAtLeast(0f) * pixelScale)
-            .toInt()
-            .coerceIn(FILL_EDGE_OVERLAP_PIXELS, MAX_EDGE_OVERLAP_PIXELS)
+        // Refilling an area that is already this color must not grow the edge.
+        val overlapPixels = if (sameInk(seed, fillColorArgb)) 0 else FILL_EDGE_OVERLAP_PIXELS
         val expanded = expandFillMask(visited, pixels, width, height, overlapPixels, seed)
 
         for (index in pixels.indices) {
@@ -283,12 +277,21 @@ object BucketFillEngine {
     private fun isContourPixel(pixel: Int, seedArgb: Int): Boolean {
         val alpha = pixel ushr 24
         val seedAlpha = seedArgb ushr 24
-        if (seedAlpha <= ALPHA_TOLERANCE) return alpha > 0
+        if (seedAlpha <= ALPHA_TOLERANCE) return alpha >= CONTOUR_ALPHA
         val alphaDifference = abs(alpha - seedAlpha)
         if (alphaDifference > ALPHA_TOLERANCE) return true
         val difference = abs((pixel shr 16 and 0xFF) - (seedArgb shr 16 and 0xFF)) +
             abs((pixel shr 8 and 0xFF) - (seedArgb shr 8 and 0xFF)) +
             abs((pixel and 0xFF) - (seedArgb and 0xFF))
         return difference > COLOR_TOLERANCE
+    }
+
+    private fun sameInk(pixel: Int, other: Int): Boolean {
+        val alphaGap = abs((pixel ushr 24) - (other ushr 24))
+        if (alphaGap > ALPHA_TOLERANCE) return false
+        val difference = abs((pixel shr 16 and 0xFF) - (other shr 16 and 0xFF)) +
+            abs((pixel shr 8 and 0xFF) - (other shr 8 and 0xFF)) +
+            abs((pixel and 0xFF) - (other and 0xFF))
+        return difference <= COLOR_TOLERANCE
     }
 }

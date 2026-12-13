@@ -427,16 +427,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             _canvasState.update { it.copy(saveError = "No puedes rellenar porque esta capa está bloqueada.") }
             return
         }
-        val outlineWidthNativePx = project.strokes.asSequence()
-            .filter { stroke ->
-                stroke.layerId == targetLayer.id &&
-                    !stroke.isEraser &&
-                    !stroke.brush.isEraser &&
-                    stroke.colorArgb == colorArgb
-            }
-            .maxOfOrNull { stroke -> stroke.brush.baseSizePx }
-            ?: initialState.activeBrush.baseSizePx
-
         _canvasState.update { it.copy(isFillingBucket = true, saveError = null) }
         viewModelScope.launch {
             var mask: Bitmap? = null
@@ -448,8 +438,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         referenceScale = referenceScale,
                         canvasX = canvasX,
                         canvasY = canvasY,
-                        fillColorArgb = colorArgb,
-                        outlineWidthNativePx = outlineWidthNativePx
+                        fillColorArgb = colorArgb
                     )
                 }
                 if (mask == null) {
