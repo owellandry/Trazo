@@ -149,200 +149,104 @@ fun GalleryScreen(
         val isTablet = maxWidth >= 680.dp
 
         if (isTablet) {
-            // Tablet Studio Portfolio: Machined Left Sidebar + Wide Museum Grid
-            Row(modifier = Modifier.fillMaxSize()) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .width(256.dp)
-                        .fillMaxHeight()
-                        .background(StudioSurface)
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp)
+                        .fillMaxWidth()
+                        .padding(start = 28.dp, end = 20.dp, top = 8.dp, bottom = 4.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        TrazoBrandEmblem(modifier = Modifier.size(32.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text("Trazo", style = MaterialTheme.typography.titleLarge, color = InkPrimary)
-                            Text("Estudio", style = MaterialTheme.typography.labelSmall, color = InkMuted)
-                        }
-                    }
-
-                    StudioPrimaryGradientButton(
-                        text = "Nuevo lienzo",
-                        icon = Icons.Default.Add,
-                        onClick = { showNewCanvasSheet = true },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("fab_new_canvas")
-                    )
-
+                    Text("Trazo", style = MaterialTheme.typography.headlineSmall, color = InkPrimary)
                     OutlinedTextField(
                         value = state.searchQuery,
                         onValueChange = onSearchChange,
-                        placeholder = { Text("Buscar obra…", style = MaterialTheme.typography.bodySmall, color = InkMuted) },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = InkMuted, modifier = Modifier.size(16.dp)) },
+                        placeholder = { Text("Buscar", color = InkMuted) },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = InkMuted, modifier = Modifier.size(18.dp)) },
                         singleLine = true,
-                        shape = RoundedCornerShape(11.dp),
+                        shape = RoundedCornerShape(8.dp),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = Color(0xFF111216),
-                            unfocusedContainerColor = Color(0xFF111216),
-                            focusedBorderColor = StudioAccent,
-                            unfocusedBorderColor = Color.White.copy(alpha = 0.08f)
+                            focusedContainerColor = StudioSurface,
+                            unfocusedContainerColor = StudioSurface,
+                            focusedBorderColor = StudioBorder,
+                            unfocusedBorderColor = Color.Transparent
                         ),
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .padding(start = 28.dp)
+                            .width(280.dp)
                             .testTag("gallery_search_input")
                     )
-
-                    StudioSectionHeader("Galería")
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        GalleryStatusFilter.entries.forEach { filter ->
-                            val active = state.statusFilter == filter && state.selectedTag == null
-                            val count = when (filter) {
-                                GalleryStatusFilter.ALL -> state.totalCount
-                                GalleryStatusFilter.COMPLETED -> state.completedCount
-                                GalleryStatusFilter.IN_PROGRESS -> state.totalCount - state.completedCount
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (active) Color(0xFF262831) else Color.Transparent)
-                                    .then(
-                                        if (active) Modifier.border(
-                                            1.dp,
-                                            Color.White.copy(alpha = 0.10f),
-                                            RoundedCornerShape(10.dp)
-                                        ) else Modifier
-                                    )
-                                    .clickable {
-                                        onStatusFilterChange(filter)
-                                        if (state.selectedTag != null) onTagClick(null)
-                                    }
-                                    .testTag("filter_status_${filter.name.lowercase()}")
-                                    .padding(horizontal = 10.dp, vertical = 10.dp)
-                            ) {
-                                if (active) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(3.dp)
-                                            .height(16.dp)
-                                            .clip(CircleShape)
-                                            .background(StudioAccent)
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        if (filter == GalleryStatusFilter.COMPLETED) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(6.dp)
-                                                    .clip(CircleShape)
-                                                    .background(StudioGold)
-                                            )
-                                        }
-                                        Text(
-                                            filter.label,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = if (active) InkPrimary else InkSecondary
-                                        )
-                                    }
-                                    Text(
-                                        "$count",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (active) StudioAccent else InkMuted
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (state.allTags.isNotEmpty()) {
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.07f))
-                        StudioSectionHeader("Etiquetas")
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            state.allTags.forEach { tag ->
-                                val active = state.selectedTag == tag
-                                Surface(
-                                    onClick = { onTagClick(tag) },
-                                    color = if (active) StudioAccentSoft else Color.Transparent,
-                                    shape = RoundedCornerShape(9.dp),
-                                    border = BorderStroke(1.dp, if (active) StudioAccent else Color.Transparent),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("filter_tag_$tag")
-                                ) {
-                                    Text(
-                                        text = "#$tag",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (active) StudioAccent else InkSecondary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
                     Spacer(Modifier.weight(1f))
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.07f))
-
-                    Surface(
+                    TextButton(
                         onClick = { showImportSketchSheet = true },
-                        color = Color(0xFF1E242C),
-                        shape = RoundedCornerShape(11.dp),
-                        border = BorderStroke(1.dp, StylusTeal.copy(alpha = 0.35f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("gallery_import_sketch_button")
+                        modifier = Modifier.testTag("gallery_import_sketch_button")
                     ) {
+                        Text("Importar", color = InkSecondary)
+                    }
+                    TextButton(
+                        onClick = onOpenBrushStudio,
+                        modifier = Modifier.testTag("gallery_brush_studio_button")
+                    ) {
+                        Text("Pinceles", color = InkSecondary)
+                    }
+                    StudioPrimaryGradientButton(
+                        text = "Nuevo",
+                        icon = Icons.Default.Add,
+                        compact = true,
+                        onClick = { showNewCanvasSheet = true },
+                        modifier = Modifier.testTag("fab_new_canvas")
+                    )
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(22.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 28.dp, end = 28.dp, top = 6.dp, bottom = 12.dp)
+                ) {
+                    GalleryStatusFilter.entries.forEach { filter ->
+                        val active = state.statusFilter == filter && state.selectedTag == null
+                        val count = when (filter) {
+                            GalleryStatusFilter.ALL -> state.totalCount
+                            GalleryStatusFilter.COMPLETED -> state.completedCount
+                            GalleryStatusFilter.IN_PROGRESS -> state.totalCount - state.completedCount
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(9.dp),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .clickable {
+                                    onStatusFilterChange(filter)
+                                    if (state.selectedTag != null) onTagClick(null)
+                                }
+                                .testTag("filter_status_${filter.name.lowercase()}")
                         ) {
-                            Icon(Icons.Default.FileUpload, contentDescription = null, tint = StylusTeal, modifier = Modifier.size(18.dp))
-                            Text("Importar de Sketch", style = MaterialTheme.typography.labelLarge, color = InkPrimary)
+                            Text(
+                                filter.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (active) InkPrimary else InkMuted
+                            )
+                            Text("$count", style = MaterialTheme.typography.labelSmall, color = InkMuted)
                         }
                     }
-
-                    Surface(
-                        onClick = onOpenBrushStudio,
-                        color = Color(0xFF22242C),
-                        shape = RoundedCornerShape(11.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("gallery_brush_studio_button")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(9.dp),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp)
-                        ) {
-                            Icon(Icons.Default.Brush, contentDescription = null, tint = StudioAccent, modifier = Modifier.size(18.dp))
-                            Text("Estudio de Pinceles", style = MaterialTheme.typography.labelLarge, color = InkPrimary)
-                        }
+                    state.allTags.forEach { tag ->
+                        val active = state.selectedTag == tag
+                        Text(
+                            text = tag,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (active) InkPrimary else InkMuted,
+                            modifier = Modifier
+                                .clickable { onTagClick(tag) }
+                                .testTag("filter_tag_$tag")
+                        )
                     }
                 }
 
-                VerticalDivider(color = Color.White.copy(alpha = 0.07f), thickness = 1.dp)
+                HorizontalDivider(color = StudioBorderSubtle)
 
-                // Tablet Portfolio Grid
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 204.dp),
                     contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 22.dp, bottom = 36.dp),
@@ -725,262 +629,55 @@ private fun StudioEmptyPortfolio(
     onOpenBrushStudio: () -> Unit,
     onImportSketch: () -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        // Museum-Grade Editorial Hero Card
-        val heroShape = RoundedCornerShape(20.dp)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .shadow(
-                    elevation = 16.dp,
-                    shape = heroShape,
-                    ambientColor = Color.Black.copy(alpha = 0.7f),
-                    spotColor = Color.Black.copy(alpha = 0.8f)
-                )
-                .clip(heroShape)
-                .background(
-                    Brush.verticalGradient(listOf(Color(0xFF1F2027), Color(0xFF16171C)))
-                )
-                .border(
-                    width = 1.dp,
-                    brush = Brush.verticalGradient(
-                        listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.04f))
-                    ),
-                    shape = heroShape
-                )
-        ) {
-            Column {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(210.dp)
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_studio_empty_1797142033079),
-                        contentDescription = "Estudio de ilustración digital Trazo Studio",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    // Deep cinematic bottom scrim fading seamlessly into card surface
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colorStops = arrayOf(
-                                        0.0f to Color.Black.copy(alpha = 0.25f),
-                                        0.5f to Color(0x6616171C),
-                                        1.0f to Color(0xFF17181E)
-                                    )
-                                )
-                            )
-                    )
-
-                    // Floating S-Pen Live Status Pill (top-left)
-                    Surface(
-                        color = Color(0xCC121318),
-                        shape = RoundedCornerShape(99.dp),
-                        border = BorderStroke(1.dp, StylusTeal.copy(alpha = 0.45f)),
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(14.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(StylusTeal)
-                            )
-                            Text(
-                                text = "S-PEN READY · 4096 NIVELES",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = InkPrimary
-                            )
-                        }
-                    }
-
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(horizontal = 20.dp, vertical = 14.dp)
-                    ) {
-                        Text(
-                            text = "Comienza tu próxima obra",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = InkPrimary
-                        )
-                        Text(
-                            text = "Rotación 360° · Gestos táctiles · Timelapse MP4 · Importador Sony Sketch",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = InkSecondary
-                        )
-                    }
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 18.dp)
-                ) {
-                    StudioPrimaryGradientButton(
-                        text = "Nuevo lienzo",
-                        icon = Icons.Default.Add,
-                        onClick = onCustomCanvas,
-                        modifier = Modifier
-                            .weight(1.15f)
-                            .testTag("empty_create_canvas_button")
-                    )
-
-                    Surface(
-                        onClick = onOpenBrushStudio,
-                        color = Color(0xFF23252E),
-                        contentColor = InkPrimary,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("empty_brushes_button")
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(vertical = 12.dp)
-                        ) {
-                            Icon(Icons.Default.Brush, contentDescription = null, tint = StylusTeal, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Pinceles", style = MaterialTheme.typography.labelLarge)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Dedicated Sony Sketch Migration Banner Card
-        val importShape = RoundedCornerShape(15.dp)
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(importShape)
-                .background(Brush.horizontalGradient(listOf(Color(0xFF1A2530), Color(0xFF181A22))))
-                .border(1.dp, StylusTeal.copy(alpha = 0.35f), importShape)
-                .clickable(onClick = onImportSketch)
-                .testTag("empty_import_sketch_card")
-                .padding(horizontal = 16.dp, vertical = 13.dp)
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(StylusTeal.copy(alpha = 0.16f))
-            ) {
-                Icon(Icons.Default.FileUpload, contentDescription = null, tint = StylusTeal, modifier = Modifier.size(20.dp))
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
-                Text("Trae tus dibujos desde Sketch", style = MaterialTheme.typography.titleSmall, color = InkPrimary)
-                Text(
-                    "Importa .sktz, .sketch, respaldos .zip o tu carpeta completa conservando capas",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = InkSecondary
-                )
-            }
-        }
-
-        // Quick-Start Proportional Canvas Formats
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            StudioSectionHeader("Inicio rápido · Formatos de estudio")
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(CanvasPresets.all.take(5)) { preset ->
-                    VisualFormatPresetCard(
-                        preset = preset,
-                        selected = false,
-                        onClick = { onQuickPreset(preset) }
-                    )
-                }
-            }
-        }
-
-        // Studio Engine Architecture Spec Strip
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            StudioSpecPill(
-                icon = Icons.Outlined.Draw,
-                title = "S-Pen Nativo",
-                subtitle = "Hover · Tilt",
-                tint = StylusTeal,
-                modifier = Modifier.weight(1f)
-            )
-            StudioSpecPill(
-                icon = Icons.Default.Memory,
-                title = "Anti-OOM",
-                subtitle = ".trazo.gz ligero",
-                tint = StudioAccent,
-                modifier = Modifier.weight(1f)
-            )
-            StudioSpecPill(
-                icon = Icons.Default.HighQuality,
-                title = "PNG 4K",
-                subtitle = "32-bit Alpha",
-                tint = StudioGold,
-                modifier = Modifier.weight(1f)
-            )
-        }
-    }
-}
-
-@Composable
-private fun StudioSpecPill(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    tint: Color,
-    modifier: Modifier = Modifier
-) {
-    val shape = RoundedCornerShape(12.dp)
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = modifier
-            .clip(shape)
-            .background(Color(0xFF1A1B21))
-            .border(1.dp, Color.White.copy(alpha = 0.07f), shape)
-            .padding(horizontal = 10.dp, vertical = 10.dp)
+    Column(
+        verticalArrangement = Arrangement.spacedBy(28.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 36.dp, end = 48.dp)
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(28.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(tint.copy(alpha = 0.14f))
-        ) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(15.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Sin obras", style = MaterialTheme.typography.headlineMedium, color = InkPrimary)
+            Text(
+                "Un lienzo en blanco, o un archivo de Sketch.",
+                style = MaterialTheme.typography.bodyLarge,
+                color = InkSecondary
+            )
         }
-        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelMedium,
-                color = InkPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StudioPrimaryGradientButton(
+                text = "Nuevo lienzo",
+                icon = Icons.Default.Add,
+                onClick = onCustomCanvas,
+                modifier = Modifier.testTag("empty_create_canvas_button")
             )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = InkMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            TextButton(onClick = onImportSketch, modifier = Modifier.testTag("empty_import_sketch_card")) {
+                Text("Importar", color = InkSecondary)
+            }
+            TextButton(onClick = onOpenBrushStudio, modifier = Modifier.testTag("empty_brushes_button")) {
+                Text("Pinceles", color = InkSecondary)
+            }
+        }
+        Column {
+            Text("Tamaños", style = MaterialTheme.typography.labelLarge, color = InkMuted)
+            Spacer(Modifier.height(8.dp))
+            CanvasPresets.all.take(6).forEach { preset ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onQuickPreset(preset) }
+                        .padding(vertical = 14.dp)
+                ) {
+                    Text(preset.title, style = MaterialTheme.typography.bodyLarge, color = InkPrimary)
+                    Text(
+                        "${preset.widthPx} × ${preset.heightPx}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = InkMuted
+                    )
+                }
+                HorizontalDivider(color = StudioBorderSubtle)
+            }
         }
     }
 }

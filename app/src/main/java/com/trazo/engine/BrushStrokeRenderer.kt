@@ -188,12 +188,22 @@ object BrushStrokeRenderer {
             if (hasRaster) drawnRasterLayers++
             if (!shouldDrawRaster && layerStrokes.isNullOrEmpty()) continue
 
-            layerPaint.alpha = (layer.opacity.coerceIn(0f, 1f) * 255f).toInt()
-            layerPaint.xfermode = layerBlendModes[layer.blendMode.trim().lowercase(Locale.US)]
-            val saveCount = targetCanvas.saveLayer(0f, 0f, widthF, heightF, layerPaint)
+            val layerAlpha = (layer.opacity.coerceIn(0f, 1f) * 255f).toInt()
+            val blendXfermode = layerBlendModes[layer.blendMode.trim().lowercase(Locale.US)]
+            val hasEraserStroke = layerStrokes?.any { it.first.isEraser || it.first.brush.isEraser } == true
+            val needsLayerBuffer = layerAlpha < 255 || blendXfermode != null || hasEraserStroke
+            layerPaint.alpha = layerAlpha
+            layerPaint.xfermode = blendXfermode
+            // Fully opaque normal layers without eraser marks can render directly. This avoids
+            // allocating a full-canvas saveLayer for every imported layer, including during erases.
+            val saveCount = if (needsLayerBuffer) {
+                targetCanvas.saveLayer(0f, 0f, widthF, heightF, layerPaint)
+            } else {
+                targetCanvas.save()
+            }
             try {
-                if (shouldDrawRaster && rasterPath != null) {
-                    val bmp = loadRasterBitmap(rasterPath, targetW, targetH)
+                if (shouldDrawRaster) {
+                    val bmp = loadRasterBitmap(requireNotNull(rasterPath), targetW, targetH)
                     if (bmp != null && !bmp.isRecycled) {
                         val srcRect = Rect(0, 0, bmp.width, bmp.height)
                         val transform = layer.rasterTransform

@@ -338,7 +338,10 @@ class SPenCanvasView(context: Context) : View(context) {
             val before = previous.layers[index]
             val after = project.layers[index]
             if (before.id != after.id || before.isVisible != after.isVisible ||
-                before.opacity != after.opacity || before.rasterImagePath != after.rasterImagePath
+                before.opacity != after.opacity || before.rasterImagePath != after.rasterImagePath ||
+                before.rasterTransform != after.rasterTransform || before.blendMode != after.blendMode ||
+                before.effectsEnabled != after.effectsEnabled || before.hue != after.hue ||
+                before.saturation != after.saturation || before.brightness != after.brightness
             ) {
                 return false
             }

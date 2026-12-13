@@ -467,14 +467,14 @@ object SketchImporter {
                     matchedMeta.scale,
                     matchedMeta.rotationDeg
                 ).any { it != null }
-                val rasterTransform = if (hasTransform) {
+                val rasterTransform = if (matchedMeta != null && hasTransform) {
                     RasterLayerTransform(
-                        x = (matchedMeta?.x ?: 0f) * coordinateScaleX,
-                        y = (matchedMeta?.y ?: 0f) * coordinateScaleY,
-                        widthPx = matchedMeta?.widthPx ?: sourceDims?.first ?: 0,
-                        heightPx = matchedMeta?.heightPx ?: sourceDims?.second ?: 0,
-                        scale = (matchedMeta?.scale ?: 1f) * coordinateScaleX,
-                        rotationDeg = matchedMeta?.rotationDeg ?: 0f
+                        x = (matchedMeta.x ?: 0f) * coordinateScaleX,
+                        y = (matchedMeta.y ?: 0f) * coordinateScaleY,
+                        widthPx = matchedMeta.widthPx ?: sourceDims?.first ?: 0,
+                        heightPx = matchedMeta.heightPx ?: sourceDims?.second ?: 0,
+                        scale = (matchedMeta.scale ?: 1f) * coordinateScaleX,
+                        rotationDeg = matchedMeta.rotationDeg ?: 0f
                     )
                 } else null
                 val typeLabel = when (matchedMeta?.sourceType?.lowercase(Locale.US)) {
@@ -795,21 +795,25 @@ object SketchImporter {
     private fun parseXmlBoolean(value: String): Boolean =
         value.equals("true", ignoreCase = true) || value == "1"
 
-    private fun jsonFloat(obj: JSONObject, key: String): Float? = when (val value = obj.opt(key)) {
-        is Number -> value.toFloat()
-        is String -> value.toFloatOrNull()
-        else -> null
+    private fun jsonFloat(obj: JSONObject, key: String): Float? {
+        val value = obj.opt(key)
+        if (value is Number) return value.toFloat()
+        if (value is String) return value.toFloatOrNull()
+        return null
     }
 
-    private fun jsonBoolean(obj: JSONObject, key: String, fallback: Boolean): Boolean = when (val value = obj.opt(key)) {
-        is Boolean -> value
-        is Number -> value.toInt() != 0
-        is String -> when (value.lowercase(Locale.US)) {
-            "true", "1", "yes" -> true
-            "false", "0", "no" -> false
-            else -> fallback
+    private fun jsonBoolean(obj: JSONObject, key: String, fallback: Boolean): Boolean {
+        val value = obj.opt(key)
+        if (value is Boolean) return value
+        if (value is Number) return value.toInt() != 0
+        if (value is String) {
+            return when (value.lowercase(Locale.US)) {
+                "true", "1", "yes" -> true
+                "false", "0", "no" -> false
+                else -> fallback
+            }
         }
-        else -> fallback
+        return fallback
     }
 
     private fun jsonObjectMetadata(obj: JSONObject): Map<String, String> = buildMap {
