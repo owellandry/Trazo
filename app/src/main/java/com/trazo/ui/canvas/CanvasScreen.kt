@@ -13,6 +13,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -41,6 +44,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Flip
+import androidx.compose.material.icons.filled.FormatColorFill
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Layers
@@ -77,16 +81,25 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import com.trazo.R
 import com.trazo.data.model.BrushConfig
 import com.trazo.data.model.DrawingStroke
@@ -145,10 +158,12 @@ fun CanvasScreen(
     onOpenBrushStudio: () -> Unit,
     onOpenTimelapse: () -> Unit,
     onOpenExport: () -> Unit,
+    onBucketFillRequested: (android.graphics.Bitmap, Float, Float, Float, Int) -> Unit,
     onRefreshMemory: () -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val uiScope = rememberCoroutineScope()
+    val density = androidx.compose.ui.platform.LocalDensity.current
     var activePopover by remember { mutableStateOf(ActiveCanvasPopover.NONE) }
     var tabletDockVisible by remember { mutableStateOf(true) }
     var tabletDockTab by remember { mutableStateOf(TabletDockTab.COLOR) }
@@ -159,6 +174,10 @@ fun CanvasScreen(
     var isDraggingSize by remember { mutableStateOf(false) }
     var isDraggingOpacity by remember { mutableStateOf(false) }
     var canvasViewRef by remember { mutableStateOf<SPenCanvasView?>(null) }
+    var rootCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var colorOrbCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var isBucketDragging by remember { mutableStateOf(false) }
+    var bucketDragPosition by remember { mutableStateOf<Offset?>(null) }
 
     var gestureFeedbackText by remember { mutableStateOf<String?>(null) }
     var gestureFeedbackNonce by remember { mutableIntStateOf(0) }
@@ -187,6 +206,7 @@ fun CanvasScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(StudioCanvasBackdrop)
+            .onGloballyPositioned { rootCoordinates = it }
     ) {
         val isTabletWorkspace = maxWidth >= 680.dp
         val project = state.project
@@ -233,6 +253,7 @@ fun CanvasScreen(
                         view.activeLayerId = state.activeLayerId
                         view.stylusOnlyMode = state.stylusOnlyMode
                         view.isEraserOverride = state.isEraserMode
+                        view.isBucketFillPending = state.isFillingBucket
                         view.gestureSettings = state.gestureSettings
                         view.onStrokeCommitted = { stroke ->
                             if (!isTabletWorkspace && activePopover != ActiveCanvasPopover.NONE) {
@@ -241,6 +262,7 @@ fun CanvasScreen(
                             onStrokeCommitted(stroke)
                         }
                         view.onTelemetryChanged = onTelemetryUpdate
+                        view.onBucketFillRequested = onBucketFillRequested
                         view.onLockedLayerDrawAttempt = {
                             uiScope.launch {
                                 snackbarHostState.showSnackbar("No puedes pintar porque esta capa está bloqueada.")
@@ -424,12 +446,75 @@ fun CanvasScreen(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
                                         .size(34.dp)
-                                        .clickable {
-                                            if (isTabletWorkspace) {
-                                                tabletDockVisible = true
-                                                tabletDockTab = TabletDockTab.COLOR
-                                            } else {
-                                                activePopover = if (activePopover == ActiveCanvasPopover.COLOR) ActiveCanvasPopover.NONE else ActiveCanvasPopover.COLOR
+                                        .onGloballyPositioned { colorOrbCoordinates = it }
+                                        .pointerInput(state.activeColorArgb, isTabletWorkspace, state.isFillingBucket) {
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                var releasedBeforeThreshold = false
+                                                var movedBeforeThreshold = false
+                                                val releasedEarly = withTimeoutOrNull(2_000L) {
+                                                    while (true) {
+                                                        val event = awaitPointerEvent()
+                                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                        if (!change.pressed) {
+                                                            releasedBeforeThreshold = true
+                                                            break
+                                                        }
+                                                        if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                                                            movedBeforeThreshold = true
+                                                            break
+                                                        }
+                                                    }
+                                                    true
+                                                }
+
+                                                if (releasedEarly != null) {
+                                                    if (releasedBeforeThreshold && !movedBeforeThreshold && !state.isFillingBucket) {
+                                                        if (isTabletWorkspace) {
+                                                            tabletDockVisible = true
+                                                            tabletDockTab = TabletDockTab.COLOR
+                                                        } else {
+                                                            activePopover = if (activePopover == ActiveCanvasPopover.COLOR) {
+                                                                ActiveCanvasPopover.NONE
+                                                            } else {
+                                                                ActiveCanvasPopover.COLOR
+                                                            }
+                                                        }
+                                                    }
+                                                    return@awaitEachGesture
+                                                }
+
+                                                if (state.isFillingBucket) return@awaitEachGesture
+                                                val dragColor = state.activeColorArgb
+                                                isBucketDragging = true
+                                                colorOrbCoordinates?.let { orb ->
+                                                    rootCoordinates?.let { root ->
+                                                        bucketDragPosition = root.localPositionOf(orb, down.position)
+                                                    }
+                                                }
+                                                var releasePositionOnScreen: Offset? = null
+                                                while (true) {
+                                                    val event = awaitPointerEvent()
+                                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                    colorOrbCoordinates?.let { orb ->
+                                                        rootCoordinates?.let { root ->
+                                                            bucketDragPosition = root.localPositionOf(orb, change.position)
+                                                        }
+                                                        if (!change.pressed) releasePositionOnScreen = orb.localToScreen(change.position)
+                                                    }
+                                                    change.consume()
+                                                    if (!change.pressed) break
+                                                }
+                                                isBucketDragging = false
+                                                bucketDragPosition = null
+                                                releasePositionOnScreen?.let { drop ->
+                                                    val accepted = canvasViewRef?.dropBucketFillAtScreen(drop.x, drop.y, dragColor) == true
+                                                    if (!accepted) {
+                                                        uiScope.launch {
+                                                            snackbarHostState.showSnackbar("Suelta el color en una zona libre del lienzo.")
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                         .testTag("canvas_color_orb")
@@ -445,6 +530,14 @@ fun CanvasScreen(
                                                 shape = CircleShape
                                             )
                                     )
+                                    if (isBucketDragging) {
+                                        Icon(
+                                            imageVector = Icons.Default.FormatColorFill,
+                                            contentDescription = "Suelta para rellenar",
+                                            tint = if (Color(state.activeColorArgb).luminance() > 0.55f) Color.Black else Color.White,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
                                 }
 
                                 if (isTabletWorkspace) {
@@ -956,6 +1049,48 @@ fun CanvasScreen(
             hostState = snackbarHostState,
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
         )
+        bucketDragPosition?.takeIf { isBucketDragging }?.let { position ->
+            val halfSizePx = with(density) { 24.dp.roundToPx() }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .offset { IntOffset(position.x.roundToInt() - halfSizePx, position.y.roundToInt() - halfSizePx) }
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(StudioSurfaceHigh)
+                    .border(2.dp, Color.White, CircleShape)
+                    .zIndex(10f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(Color(state.activeColorArgb))
+                )
+                Icon(
+                    imageVector = Icons.Default.FormatColorFill,
+                    contentDescription = "Color de relleno",
+                    tint = if (Color(state.activeColorArgb).luminance() > 0.55f) Color.Black else Color.White,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+        }
+        if (state.isFillingBucket) {
+            Surface(
+                color = StudioSurface.copy(alpha = 0.94f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    CircularProgressIndicator(color = StudioAccent, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Text("Rellenando región…", color = InkPrimary, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
     }
 
     if (showMemoryDialog && state.project != null) {

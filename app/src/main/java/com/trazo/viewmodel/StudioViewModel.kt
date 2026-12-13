@@ -1,6 +1,7 @@
 package com.trazo.viewmodel
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.SystemClock
@@ -17,6 +18,7 @@ import com.trazo.data.storage.ArtworkRepository
 import com.trazo.data.storage.SketchImportProgress
 import com.trazo.data.storage.SketchImporter
 import com.trazo.engine.BrushStrokeRenderer
+import com.trazo.engine.BucketFillEngine
 import com.trazo.engine.ExportResult
 import com.trazo.engine.MemoryBudgetManager
 import com.trazo.engine.MemoryTelemetry
@@ -61,6 +63,7 @@ data class CanvasSessionState(
     val isLoading: Boolean = false,
     val loadError: String? = null,
     val saveError: String? = null,
+    val isFillingBucket: Boolean = false,
     val artwork: ArtworkEntity? = null,
     val project: CanvasProjectData? = null,
     val revision: Int = 0,
@@ -153,8 +156,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val mp4ExportProgress: StateFlow<Mp4ExportProgress> = _mp4ExportProgress.asStateFlow()
 
     // Bounded undo/redo stacks (stores lightweight immutable stroke lists, never full bitmaps!)
-    private val undoStack = ArrayDeque<List<DrawingStroke>>()
-    private val redoStack = ArrayDeque<List<DrawingStroke>>()
+    private val undoStack = ArrayDeque<CanvasProjectData>()
+    private val redoStack = ArrayDeque<CanvasProjectData>()
     private val maxUndoDepth = 50
     private var autoSaveJob: Job? = null
     private var autoSaveDirtySinceMs: Long? = null
@@ -319,11 +322,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun commitStroke(stroke: DrawingStroke) {
-        val currentProject = _canvasState.value.project ?: return
+        val state = _canvasState.value
+        if (state.isFillingBucket) return
+        val currentProject = state.project ?: return
         if (currentProject.layers.firstOrNull { it.id == stroke.layerId }?.isLocked == true) return
-        if (undoStack.size >= maxUndoDepth) undoStack.removeFirst()
-        undoStack.addLast(currentProject.strokes)
-        redoStack.clear()
+        pushUndoSnapshot(currentProject)
 
         val updatedProject = currentProject.copy(strokes = currentProject.strokes + stroke)
         _canvasState.update {
@@ -338,13 +341,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun undo() {
+        if (_canvasState.value.isFillingBucket) return
         val currentProject = _canvasState.value.project ?: return
         if (undoStack.isEmpty()) return
-        redoStack.addLast(currentProject.strokes)
+        redoStack.addLast(currentProject)
         val previous = undoStack.removeLast()
         _canvasState.update {
             it.copy(
-                project = currentProject.copy(strokes = previous),
+                project = previous,
+                activeLayerId = previous.layers.firstOrNull { layer -> layer.id == it.activeLayerId }?.id
+                    ?: previous.layers.lastOrNull()?.id.orEmpty(),
                 revision = it.revision + 1,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty()
@@ -354,13 +360,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun redo() {
+        if (_canvasState.value.isFillingBucket) return
         val currentProject = _canvasState.value.project ?: return
         if (redoStack.isEmpty()) return
-        undoStack.addLast(currentProject.strokes)
+        undoStack.addLast(currentProject)
         val next = redoStack.removeLast()
         _canvasState.update {
             it.copy(
-                project = currentProject.copy(strokes = next),
+                project = next,
+                activeLayerId = next.layers.firstOrNull { layer -> layer.id == it.activeLayerId }?.id
+                    ?: next.layers.lastOrNull()?.id.orEmpty(),
                 revision = it.revision + 1,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty()
@@ -401,6 +410,130 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun fillCanvasAt(
+        referenceBitmap: Bitmap,
+        referenceScale: Float,
+        canvasX: Float,
+        canvasY: Float,
+        colorArgb: Int
+    ) {
+        val initialState = _canvasState.value
+        val artwork = initialState.artwork ?: return
+        val project = initialState.project ?: return
+        if (initialState.isFillingBucket) return
+
+        val targetLayer = project.layers.firstOrNull { it.id == initialState.activeLayerId } ?: return
+        if (targetLayer.isLocked) {
+            _canvasState.update { it.copy(saveError = "No puedes rellenar porque esta capa está bloqueada.") }
+            return
+        }
+
+        _canvasState.update { it.copy(isFillingBucket = true, saveError = null) }
+        viewModelScope.launch {
+            var mask: Bitmap? = null
+            var mergedMask: Bitmap? = null
+            try {
+                mask = withContext(Dispatchers.Default) {
+                    BucketFillEngine.createFillBitmap(
+                        reference = referenceBitmap,
+                        referenceScale = referenceScale,
+                        backgroundColorArgb = project.backgroundColorArgb,
+                        canvasX = canvasX,
+                        canvasY = canvasY,
+                        fillColorArgb = colorArgb
+                    )
+                }
+                if (mask == null) {
+                    _canvasState.update {
+                        if (it.artwork?.id == artwork.id) {
+                            it.copy(isFillingBucket = false, saveError = "No se encontró una región para rellenar.")
+                        } else it
+                    }
+                    return@launch
+                }
+
+                val currentState = _canvasState.value
+                val currentProject = currentState.project
+                if (currentState.artwork?.id != artwork.id || currentProject == null ||
+                    currentProject.layers.none { it.id == targetLayer.id }
+                ) return@launch
+
+                val existingFillLayer = currentProject.layers.firstOrNull { layer ->
+                    layer.sourceType == "bucket_fill" &&
+                        layer.sourceMetadata["targetLayerId"] == targetLayer.id
+                }
+                if (existingFillLayer == null && currentProject.layers.size >= 16) {
+                    _canvasState.update {
+                        if (it.artwork?.id == artwork.id) {
+                            it.copy(saveError = "No hay espacio para otra capa de relleno.")
+                        } else it
+                    }
+                    return@launch
+                }
+                mergedMask = withContext(Dispatchers.Default) {
+                    BucketFillEngine.mergeFillMasks(existingFillLayer?.rasterImagePath, requireNotNull(mask))
+                }
+                val rasterPath = repository.saveBucketFillBitmap(artwork.id, requireNotNull(mergedMask))
+
+                val latestState = _canvasState.value
+                val latestProject = latestState.project
+                if (latestState.artwork?.id != artwork.id || latestProject == null ||
+                    latestProject.layers.none { it.id == targetLayer.id }
+                ) return@launch
+
+                val updatedLayers = if (existingFillLayer != null) {
+                    latestProject.layers.map { layer ->
+                        if (layer.id == existingFillLayer.id) layer.copy(rasterImagePath = rasterPath) else layer
+                    }
+                } else {
+                    val targetIndex = latestProject.layers.indexOfFirst { it.id == targetLayer.id }
+                    val fillLayer = DrawingLayer(
+                        id = UUID.randomUUID().toString(),
+                        name = "Relleno",
+                        rasterImagePath = rasterPath,
+                        sourceType = "bucket_fill",
+                        sourceMetadata = mapOf("targetLayerId" to targetLayer.id)
+                    )
+                    latestProject.layers.toMutableList().apply { add(targetIndex, fillLayer) }
+                }
+
+                pushUndoSnapshot(latestProject)
+                val updatedProject = latestProject.copy(layers = updatedLayers)
+                _canvasState.update {
+                    if (it.artwork?.id == artwork.id) {
+                        it.copy(
+                            project = updatedProject,
+                            revision = it.revision + 1,
+                            isFillingBucket = false,
+                            saveError = null,
+                            canUndo = undoStack.isNotEmpty(),
+                            canRedo = false
+                        )
+                    } else it
+                }
+                BrushStrokeRenderer.evictRasterCache()
+                scheduleAutoSave()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                _canvasState.update {
+                    if (it.artwork?.id == artwork.id) {
+                        it.copy(
+                            isFillingBucket = false,
+                            saveError = "No se pudo completar el relleno: ${failure.localizedMessage ?: "memoria insuficiente"}"
+                        )
+                    } else it
+                }
+            } finally {
+                mask?.takeIf { !it.isRecycled }?.recycle()
+                mergedMask?.takeIf { !it.isRecycled }?.recycle()
+                _canvasState.update {
+                    if (it.artwork?.id == artwork.id && it.isFillingBucket) it.copy(isFillingBucket = false) else it
+                }
+            }
+        }
+    }
+
     fun toggleEraserMode() {
         _canvasState.update { it.copy(isEraserMode = !it.isEraserMode) }
     }
@@ -431,8 +564,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun addLayer() {
-        val proj = _canvasState.value.project ?: return
+        val state = _canvasState.value
+        if (state.isFillingBucket) return
+        val proj = state.project ?: return
         if (proj.layers.size >= 16) return
+        pushUndoSnapshot(proj)
         val newLayer = DrawingLayer(
             id = UUID.randomUUID().toString(),
             name = "Capa ${proj.layers.size + 1}"
@@ -445,7 +581,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleLayerVisibility(layerId: String) {
-        val proj = _canvasState.value.project ?: return
+        val state = _canvasState.value
+        if (state.isFillingBucket) return
+        val proj = state.project ?: return
+        pushUndoSnapshot(proj)
         val updatedLayers = proj.layers.map {
             if (it.id == layerId) it.copy(isVisible = !it.isVisible) else it
         }
@@ -456,7 +595,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateLayerOpacity(layerId: String, opacity: Float) {
-        val proj = _canvasState.value.project ?: return
+        val state = _canvasState.value
+        if (state.isFillingBucket) return
+        val proj = state.project ?: return
+        pushUndoSnapshot(proj)
         val updatedLayers = proj.layers.map {
             if (it.id == layerId) it.copy(opacity = opacity.coerceIn(0f, 1f)) else it
         }
@@ -467,8 +609,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteLayer(layerId: String) {
-        val proj = _canvasState.value.project ?: return
+        val state = _canvasState.value
+        if (state.isFillingBucket) return
+        val proj = state.project ?: return
         if (proj.layers.size <= 1) return
+        pushUndoSnapshot(proj)
         val remainingLayers = proj.layers.filterNot { it.id == layerId }
         val remainingStrokes = proj.strokes.filterNot { it.layerId == layerId }
         val nextActive = if (_canvasState.value.activeLayerId == layerId) remainingLayers.last().id else _canvasState.value.activeLayerId
@@ -483,7 +628,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setCanvasBackgroundColor(argb: Int) {
-        val proj = _canvasState.value.project ?: return
+        val state = _canvasState.value
+        if (state.isFillingBucket) return
+        val proj = state.project ?: return
+        pushUndoSnapshot(proj)
         _canvasState.update {
             it.copy(project = proj.copy(backgroundColorArgb = argb), revision = it.revision + 1)
         }
@@ -510,6 +658,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             autoSaveDirtySinceMs = null
             persistCurrentProject(refreshThumbnail = false)
         }
+    }
+
+    private fun pushUndoSnapshot(project: CanvasProjectData) {
+        if (undoStack.size >= maxUndoDepth) undoStack.removeFirst()
+        undoStack.addLast(project)
+        redoStack.clear()
     }
 
     fun saveNow(onSaved: (() -> Unit)? = null) {

@@ -2,6 +2,7 @@ package com.trazo.data.storage
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.util.AtomicFile
 import com.trazo.data.db.ArtworkDao
 import com.trazo.data.db.ArtworkEntity
 import com.trazo.data.db.BrushDao
@@ -117,6 +118,9 @@ class ArtworkRepository(
             val thumbFile = File(existing.thumbnailPath.ifBlank { File(artworksDir, "$artworkId.thumb.png").absolutePath })
 
             val bytes = CompactStrokeStorage.saveProject(journalFile, project)
+            val rasterBytes = project.layers
+                .mapNotNull { it.rasterImagePath }
+                .sumOf { path -> runCatching { File(path).length() }.getOrDefault(0L) }
 
             if (thumbnailBitmap != null && !thumbnailBitmap.isRecycled) {
                 runCatching {
@@ -133,13 +137,33 @@ class ArtworkRepository(
                 existing.copy(
                     backgroundColorArgb = project.backgroundColorArgb,
                     strokeCount = project.strokes.size,
-                    storageBytes = bytes,
+                    storageBytes = bytes + rasterBytes,
                     thumbnailPath = thumbFile.absolutePath,
                     journalPath = journalFile.absolutePath,
                     updatedAt = System.currentTimeMillis()
                 )
             )
         }
+    }
+
+    suspend fun saveBucketFillBitmap(artworkId: String, bitmap: Bitmap): String = withContext(Dispatchers.IO) {
+        val file = File(rasterLayersDirFor(artworkId), "bucket-${UUID.randomUUID()}.png")
+        val atomicFile = AtomicFile(file)
+        val output = atomicFile.startWrite()
+        try {
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                error("No se pudo codificar la capa de relleno")
+            }
+            atomicFile.finishWrite(output)
+        } catch (failure: Throwable) {
+            try {
+                atomicFile.failWrite(output)
+            } catch (cleanupFailure: Throwable) {
+                failure.addSuppressed(cleanupFailure)
+            }
+            throw failure
+        }
+        file.absolutePath
     }
 
     suspend fun updateArtworkMetadata(

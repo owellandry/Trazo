@@ -165,6 +165,7 @@ private fun TrazoStudioApp(
                         exportingArtwork = canvasState.artwork
                     }
                 },
+                onBucketFillRequested = viewModel::fillCanvasAt,
                 onRefreshMemory = viewModel::refreshMemoryTelemetry
             )
         }

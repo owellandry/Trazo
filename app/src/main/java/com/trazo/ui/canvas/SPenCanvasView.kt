@@ -83,6 +83,12 @@ class SPenCanvasView(context: Context) : View(context) {
     var onFourFingerTapFullscreen: (() -> Unit)? = null
     var onEyedropperColorPicked: ((Int) -> Unit)? = null
     var onLockedLayerDrawAttempt: (() -> Unit)? = null
+    var onBucketFillRequested: ((Bitmap, Float, Float, Float, Int) -> Unit)? = null
+    var isBucketFillPending: Boolean = false
+        set(value) {
+            field = value
+            if (value && isDrawingStroke) cancelActiveStroke()
+        }
 
     private var currentProject: CanvasProjectData? = null
     private var bufferSpec: WorkingBufferSpec? = null
@@ -246,6 +252,30 @@ class SPenCanvasView(context: Context) : View(context) {
         }
 
         requestFullRender(project, revision)
+    }
+
+    fun dropBucketFillAtScreen(screenX: Float, screenY: Float, colorArgb: Int): Boolean {
+        if (isBucketFillPending) return false
+        val project = currentProject ?: return false
+        val callback = onBucketFillRequested ?: return false
+        val reference = committedBitmap?.takeIf { !it.isRecycled } ?: return false
+        val referenceScale = bufferSpec?.scaleFromNative ?: return false
+        if (isDrawingStroke || fullRenderInFlight || pendingBake.isNotEmpty()) return false
+        val location = IntArray(2)
+        getLocationOnScreen(location)
+        val localX = screenX - location[0]
+        val localY = screenY - location[1]
+        if (localX !in 0f..width.toFloat() || localY !in 0f..height.toFloat()) return false
+        val (canvasX, canvasY) = screenToCanvas(localX, localY)
+        if (canvasX !in 0f..project.widthPx.toFloat() || canvasY !in 0f..project.heightPx.toFloat()) return false
+
+        val activeLayer = project.layers.firstOrNull { it.id == activeLayerId }
+        if (activeLayer?.isLocked == true) {
+            onLockedLayerDrawAttempt?.invoke()
+            return false
+        }
+        callback(reference, referenceScale, canvasX, canvasY, colorArgb)
+        return true
     }
 
     fun resetViewport() {
@@ -819,6 +849,7 @@ class SPenCanvasView(context: Context) : View(context) {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (isBucketFillPending) return true
         val action = event.actionMasked
         val pointerCount = event.pointerCount
         val nowMs = SystemClock.uptimeMillis()
