@@ -22,8 +22,8 @@ import kotlin.math.roundToInt
 object BucketFillEngine {
     private const val COLOR_TOLERANCE = 66
     private const val ALPHA_TOLERANCE = 24
-    private const val FILL_EDGE_OVERLAP_PIXELS = 1
-    private const val CONTOUR_ALPHA = 96
+    private const val FILL_EDGE_OVERLAP_PIXELS = 3
+    private const val CONTOUR_ALPHA = 8
     private const val FILL_WORK_EDGE = 2048
     private const val MAX_STACK_ENTRIES = 4_000_000
 
@@ -88,9 +88,9 @@ object BucketFillEngine {
         val seed = pixels[startY * width + startX]
         val visited = floodRegion(pixels, width, height, startX, startY, seed)
         if (visited.isEmpty) return null
-        // Refilling an area that is already this color must not grow the edge.
-        val overlapPixels = if (sameInk(seed, fillColorArgb)) 0 else FILL_EDGE_OVERLAP_PIXELS
-        val expanded = expandFillMask(visited, pixels, width, height, overlapPixels, seed)
+        // Tuck the fill under the soft edge of the stroke. Empty paper is never painted,
+        // so filling the same area again cannot grow the outline.
+        val expanded = expandFillMask(visited, pixels, width, height, FILL_EDGE_OVERLAP_PIXELS, seed)
 
         for (index in pixels.indices) {
             pixels[index] = if (expanded.get(index)) fillColorArgb else Color.TRANSPARENT
@@ -276,14 +276,11 @@ object BucketFillEngine {
 
     private fun isContourPixel(pixel: Int, seedArgb: Int): Boolean {
         val alpha = pixel ushr 24
+        // Transparent paper is not part of the stroke. Painting it is what thickened the edge.
+        if (alpha < CONTOUR_ALPHA) return false
         val seedAlpha = seedArgb ushr 24
-        if (seedAlpha <= ALPHA_TOLERANCE) return alpha >= CONTOUR_ALPHA
-        val alphaDifference = abs(alpha - seedAlpha)
-        if (alphaDifference > ALPHA_TOLERANCE) return true
-        val difference = abs((pixel shr 16 and 0xFF) - (seedArgb shr 16 and 0xFF)) +
-            abs((pixel shr 8 and 0xFF) - (seedArgb shr 8 and 0xFF)) +
-            abs((pixel and 0xFF) - (seedArgb and 0xFF))
-        return difference > COLOR_TOLERANCE
+        if (seedAlpha <= ALPHA_TOLERANCE) return true
+        return !sameInk(pixel, seedArgb)
     }
 
     private fun sameInk(pixel: Int, other: Int): Boolean {
