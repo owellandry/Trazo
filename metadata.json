@@ -1,0 +1,6 @@
+{
+  "name": "Trazo Studio",
+  "description": "Estudio nativo de dibujo digital para Android con soporte S-Pen, pinceles personalizables, modo timelapse, galería con etiquetas y exportación PNG de alta resolución con transparencia.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

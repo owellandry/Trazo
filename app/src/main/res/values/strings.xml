@@ -1,0 +1,76 @@
+<resources>
+    <string name="app_name">Trazo Studio</string>
+
+    <!-- Navigation & Gallery -->
+    <string name="gallery_title">Trazo Studio</string>
+    <string name="gallery_subtitle">Estudio digital nativo</string>
+    <string name="gallery_search_placeholder">Buscar obra o etiqueta…</string>
+    <string name="gallery_filter_all">Todos</string>
+    <string name="gallery_filter_completed">Terminados</string>
+    <string name="gallery_filter_in_progress">En progreso</string>
+    <string name="gallery_new_artwork">Nuevo lienzo</string>
+    <string name="gallery_empty_title">Tu estudio está listo</string>
+    <string name="gallery_empty_subtitle">Crea un lienzo de alta resolución con soporte S-Pen, pinceles a medida y grabación automática de timelapse.</string>
+    <string name="gallery_no_matches">Sin obras para este filtro</string>
+    <string name="gallery_brushes_button">Pinceles</string>
+    <string name="gallery_badge_completed">Terminado</string>
+    <string name="gallery_badge_wip">En progreso</string>
+
+    <!-- New Canvas Dialog -->
+    <string name="new_canvas_title">Nuevo lienzo</string>
+    <string name="new_canvas_name_label">Título de la obra</string>
+    <string name="new_canvas_preset_label">Formato y resolución</string>
+    <string name="new_canvas_background_label">Fondo del lienzo</string>
+    <string name="new_canvas_tags_label">Etiquetas (separadas por coma)</string>
+    <string name="new_canvas_create_button">Crear y dibujar</string>
+    <string name="new_canvas_width_label">Ancho (px)</string>
+    <string name="new_canvas_height_label">Alto (px)</string>
+    <string name="bg_transparent">Transparente</string>
+    <string name="bg_white">Blanco</string>
+    <string name="bg_cream">Papel crema</string>
+    <string name="bg_graphite">Grafito</string>
+
+    <!-- Canvas Editor -->
+    <string name="cd_back_to_gallery">Volver a la galería</string>
+    <string name="cd_undo">Deshacer trazo</string>
+    <string name="cd_redo">Rehacer trazo</string>
+    <string name="cd_spen_toggle">Alternar modo solo S-Pen</string>
+    <string name="cd_timelapse">Ver timelapse del dibujo</string>
+    <string name="cd_layers">Gestionar capas</string>
+    <string name="cd_export">Exportar PNG en alta resolución</string>
+    <string name="cd_memory_info">Información de memoria y formato</string>
+    <string name="cd_reset_zoom">Restablecer vista del lienzo</string>
+    <string name="cd_eraser_toggle">Alternar borrador</string>
+    <string name="cd_color_picker">Selector de color</string>
+    <string name="cd_brush_studio">Abrir biblioteca y creador de pinceles</string>
+    <string name="spen_only_active">Solo S-Pen activo (rechazo de palma)</string>
+    <string name="spen_touch_allowed">Táctil + S-Pen</string>
+
+    <!-- Brush Studio -->
+    <string name="brush_studio_title">Estudio de Pinceles</string>
+    <string name="brush_create_new">Crear pincel</string>
+    <string name="brush_edit_title">Editar pincel</string>
+    <string name="brush_new_title">Nuevo pincel</string>
+    <string name="brush_test_pad_hint">Prueba el trazo aquí (soporta presión S-Pen)</string>
+    <string name="brush_save_button">Guardar pincel</string>
+    <string name="brush_delete_button">Eliminar</string>
+    <string name="brush_duplicate_button">Duplicar</string>
+
+    <!-- Timelapse -->
+    <string name="timelapse_title">Modo Timelapse</string>
+    <string name="timelapse_empty">Aún no hay trazos registrados en esta obra.</string>
+    <string name="timelapse_save_frame">Guardar fotograma PNG</string>
+
+    <!-- Export -->
+    <string name="export_title">Exportar en alta resolución</string>
+    <string name="export_transparent_label">Fondo transparente (PNG Alpha)</string>
+    <string name="export_scale_label">Escala de salida</string>
+    <string name="export_save_gallery">Guardar en Galería</string>
+    <string name="export_share">Compartir PNG</string>
+
+    <!-- Actions -->
+    <string name="action_cancel">Cancelar</string>
+    <string name="action_save">Guardar</string>
+    <string name="action_delete">Eliminar</string>
+    <string name="action_edit_tags">Etiquetas y estado</string>
+</resources>
