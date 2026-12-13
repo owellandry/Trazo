@@ -11,6 +11,7 @@ import android.util.Xml
 import com.trazo.data.db.ArtworkEntity
 import com.trazo.data.model.CanvasProjectData
 import com.trazo.data.model.DrawingLayer
+import com.trazo.data.model.RasterLayerTransform
 import com.trazo.engine.BrushStrokeRenderer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -45,7 +46,22 @@ data class ParsedLayerMeta(
     val fileKey: String? = null,
     val name: String? = null,
     val isVisible: Boolean = true,
-    val opacity: Float = 1f
+    val opacity: Float = 1f,
+    val sourceType: String? = null,
+    val x: Float? = null,
+    val y: Float? = null,
+    val widthPx: Int? = null,
+    val heightPx: Int? = null,
+    val scale: Float? = null,
+    val rotationDeg: Float? = null,
+    val blendMode: String = "normal",
+    val isLocked: Boolean = false,
+    val isAlphaLocked: Boolean = false,
+    val effectsEnabled: Boolean = false,
+    val hue: Float = 0f,
+    val saturation: Float = 0f,
+    val brightness: Float = 0f,
+    val sourceMetadata: Map<String, String> = emptyMap()
 )
 
 data class ParsedSketchMeta(
@@ -53,7 +69,8 @@ data class ParsedSketchMeta(
     val widthPx: Int? = null,
     val heightPx: Int? = null,
     val backgroundColorArgb: Int? = null,
-    val layersMeta: List<ParsedLayerMeta> = emptyList()
+    val layersMeta: List<ParsedLayerMeta> = emptyList(),
+    val sourceMetadata: Map<String, String> = emptyMap()
 )
 
 /**
@@ -414,24 +431,77 @@ object SketchImporter {
         val destLayersDir = repository.rasterLayersDirFor(artworkId)
         val builtLayers = mutableListOf<DrawingLayer>()
 
-        candidateLayerFiles.forEachIndexed { idx, srcImage ->
-            val destPng = File(destLayersDir, "layer_${idx + 1}.png")
-            val copiedOk = copyOrNormalizePng(srcImage, destPng, canvasW, canvasH)
-            if (copiedOk) {
-                // Match optional metadata by filename or index
-                val matchedMeta = meta.layersMeta.firstOrNull { lm ->
-                    !lm.fileKey.isNullOrBlank() &&
-                        (srcImage.name.equals(lm.fileKey, ignoreCase = true) ||
-                            stripExtension(srcImage.name).equals(stripExtension(lm.fileKey), ignoreCase = true))
-                } ?: meta.layersMeta.getOrNull(idx)
+        // Sony's sketch.xml is authoritative for z-order. Its image/drawing nodes often
+        // reference numerically named PNGs in a non-numeric sequence (e.g. 1, 38, 36, 12, 40).
+        val usedFiles = HashSet<File>()
+        val orderedSources = mutableListOf<Pair<File, ParsedLayerMeta?>>()
+        meta.layersMeta.forEachIndexed { metaIndex, layerMeta ->
+            val fileKey = layerMeta.fileKey?.substringAfterLast('/')?.substringAfterLast('\\')
+            val matchedFile = candidateLayerFiles.firstOrNull { candidate ->
+                candidate !in usedFiles && !fileKey.isNullOrBlank() &&
+                    (candidate.name.equals(fileKey, ignoreCase = true) ||
+                        stripExtension(candidate.name).equals(stripExtension(fileKey), ignoreCase = true))
+            } ?: candidateLayerFiles.getOrNull(metaIndex)?.takeIf { it !in usedFiles }
+
+            if (matchedFile != null) {
+                usedFiles.add(matchedFile)
+                orderedSources.add(matchedFile to layerMeta)
+            }
+        }
+        candidateLayerFiles.filterNot { it in usedFiles }
+            .sortedWith(NaturalFileNameComparator)
+            .forEach { orderedSources.add(it to null) }
+
+        orderedSources.forEachIndexed { idx, (srcImage, matchedMeta) ->
+            val extension = srcImage.extension.lowercase(Locale.US).ifBlank { "png" }
+            val destImage = File(destLayersDir, "layer_${idx + 1}.$extension")
+            if (copyLayerImage(srcImage, destImage)) {
+                val sourceDims = readImageBounds(srcImage)
+                val hasTransform = matchedMeta != null && listOf(
+                    matchedMeta.x,
+                    matchedMeta.y,
+                    matchedMeta.widthPx?.toFloat(),
+                    matchedMeta.heightPx?.toFloat(),
+                    matchedMeta.scale,
+                    matchedMeta.rotationDeg
+                ).any { it != null }
+                val rasterTransform = if (hasTransform) {
+                    RasterLayerTransform(
+                        x = matchedMeta?.x ?: 0f,
+                        y = matchedMeta?.y ?: 0f,
+                        widthPx = matchedMeta?.widthPx ?: sourceDims?.first ?: 0,
+                        heightPx = matchedMeta?.heightPx ?: sourceDims?.second ?: 0,
+                        scale = matchedMeta?.scale ?: 1f,
+                        rotationDeg = matchedMeta?.rotationDeg ?: 0f
+                    )
+                } else null
+                val typeLabel = when (matchedMeta?.sourceType?.lowercase(Locale.US)) {
+                    "image" -> "Imagen"
+                    "drawing" -> "Dibujo"
+                    else -> "Capa"
+                }
+                val sourceId = matchedMeta?.sourceMetadata?.get("id")
+                    ?: matchedMeta?.fileKey?.let { stripExtension(it.substringAfterLast('/')) }
 
                 builtLayers.add(
                     DrawingLayer(
                         id = UUID.randomUUID().toString(),
-                        name = matchedMeta?.name?.takeIf { it.isNotBlank() } ?: "Capa ${idx + 1}",
+                        name = matchedMeta?.name?.takeIf { it.isNotBlank() }
+                            ?: sourceId?.let { "$typeLabel $it" }
+                            ?: "$typeLabel ${idx + 1}",
                         isVisible = matchedMeta?.isVisible ?: true,
                         opacity = matchedMeta?.opacity?.coerceIn(0f, 1f) ?: 1f,
-                        rasterImagePath = destPng.absolutePath
+                        rasterImagePath = destImage.absolutePath,
+                        sourceType = matchedMeta?.sourceType,
+                        rasterTransform = rasterTransform,
+                        blendMode = matchedMeta?.blendMode ?: "normal",
+                        isLocked = matchedMeta?.isLocked ?: false,
+                        isAlphaLocked = matchedMeta?.isAlphaLocked ?: false,
+                        effectsEnabled = matchedMeta?.effectsEnabled ?: false,
+                        hue = matchedMeta?.hue ?: 0f,
+                        saturation = matchedMeta?.saturation ?: 0f,
+                        brightness = matchedMeta?.brightness ?: 0f,
+                        sourceMetadata = matchedMeta?.sourceMetadata.orEmpty()
                     )
                 )
             }
@@ -448,7 +518,8 @@ object SketchImporter {
             heightPx = canvasH,
             backgroundColorArgb = bgArgb,
             layers = builtLayers,
-            strokes = emptyList()
+            strokes = emptyList(),
+            sourceMetadata = meta.sourceMetadata
         )
 
         val thumbBitmap = runCatching {

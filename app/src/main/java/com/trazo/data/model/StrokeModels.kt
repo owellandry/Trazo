@@ -10,6 +10,16 @@ data class StrokePoint(
     val orientation: Float = 0f      // -pi .. pi radians
 )
 
+/** Transform and source bounds for an imported raster layer. */
+data class RasterLayerTransform(
+    val x: Float = 0f,
+    val y: Float = 0f,
+    val widthPx: Int = 0,
+    val heightPx: Int = 0,
+    val scale: Float = 1f,
+    val rotationDeg: Float = 0f
+)
+
 data class DrawingLayer(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -20,7 +30,18 @@ data class DrawingLayer(
      * Sony Sketch (.sktz/.sketch) layers or external artwork images.
      * Rendered underneath any new strokes painted onto this layer.
      */
-    val rasterImagePath: String? = null
+    val rasterImagePath: String? = null,
+    val sourceType: String? = null,
+    val rasterTransform: RasterLayerTransform? = null,
+    val blendMode: String = "normal",
+    val isLocked: Boolean = false,
+    val isAlphaLocked: Boolean = false,
+    val effectsEnabled: Boolean = false,
+    val hue: Float = 0f,
+    val saturation: Float = 0f,
+    val brightness: Float = 0f,
+    /** Original layer attributes retained for properties Trazo does not yet interpret. */
+    val sourceMetadata: Map<String, String> = emptyMap()
 )
 
 data class DrawingStroke(
@@ -38,7 +59,9 @@ data class CanvasProjectData(
     val heightPx: Int,
     val backgroundColorArgb: Int, // 0x00000000 = transparent alpha background
     val layers: List<DrawingLayer>,
-    val strokes: List<DrawingStroke>
+    val strokes: List<DrawingStroke>,
+    /** Original archive settings retained for lossless imports and future format support. */
+    val sourceMetadata: Map<String, String> = emptyMap()
 ) {
     val isTransparentBackground: Boolean
         get() = ((backgroundColorArgb ushr 24) and 0xFF) == 0

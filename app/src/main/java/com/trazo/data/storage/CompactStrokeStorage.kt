@@ -5,6 +5,7 @@ import com.trazo.data.model.BrushNibShape
 import com.trazo.data.model.CanvasProjectData
 import com.trazo.data.model.DrawingLayer
 import com.trazo.data.model.DrawingStroke
+import com.trazo.data.model.RasterLayerTransform
 import com.trazo.data.model.StrokePoint
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -29,7 +30,7 @@ import kotlin.math.roundToInt
  */
 object CompactStrokeStorage {
     private const val MAGIC = 0x54525A31 // "TRZ1"
-    private const val FORMAT_VERSION = 2
+    private const val FORMAT_VERSION = 3
 
     fun saveProject(file: File, project: CanvasProjectData): Long {
         file.parentFile?.mkdirs()
@@ -76,6 +77,24 @@ object CompactStrokeStorage {
                 out.writeBoolean(layer.isVisible)
                 out.writeByte((layer.opacity.coerceIn(0f, 1f) * 255f).roundToInt())
                 out.writeUTF(layer.rasterImagePath ?: "")
+                out.writeUTF(layer.sourceType ?: "")
+                out.writeBoolean(layer.rasterTransform != null)
+                layer.rasterTransform?.let { transform ->
+                    out.writeFloat(transform.x)
+                    out.writeFloat(transform.y)
+                    out.writeInt(transform.widthPx)
+                    out.writeInt(transform.heightPx)
+                    out.writeFloat(transform.scale)
+                    out.writeFloat(transform.rotationDeg)
+                }
+                out.writeUTF(layer.blendMode)
+                out.writeBoolean(layer.isLocked)
+                out.writeBoolean(layer.isAlphaLocked)
+                out.writeBoolean(layer.effectsEnabled)
+                out.writeFloat(layer.hue)
+                out.writeFloat(layer.saturation)
+                out.writeFloat(layer.brightness)
+                writeStringMap(out, layer.sourceMetadata)
             }
 
             // Brush palette
@@ -133,6 +152,8 @@ object CompactStrokeStorage {
                     out.writeByte(oByte)
                 }
             }
+
+            writeStringMap(out, project.sourceMetadata)
         }
 
         if (file.exists()) file.delete()
@@ -166,6 +187,7 @@ object CompactStrokeStorage {
                 val magic = input.readInt()
                 if (magic != MAGIC) error("Unsupported format")
                 val version = input.readUnsignedShort()
+                if (version !in 1..FORMAT_VERSION) error("Unsupported format version: $version")
                 val width = input.readInt()
                 val height = input.readInt()
                 val bgArgb = input.readInt()
@@ -178,13 +200,65 @@ object CompactStrokeStorage {
                     val visible = input.readBoolean()
                     val opacity = input.readUnsignedByte() / 255f
                     val rasterPath = if (version >= 2) input.readUTF().ifBlank { null } else null
+                    val sourceType: String?
+                    val rasterTransform: RasterLayerTransform?
+                    val blendMode: String
+                    val isLocked: Boolean
+                    val isAlphaLocked: Boolean
+                    val effectsEnabled: Boolean
+                    val hue: Float
+                    val saturation: Float
+                    val brightness: Float
+                    val sourceMetadata: Map<String, String>
+                    if (version >= 3) {
+                        sourceType = input.readUTF().ifBlank { null }
+                        rasterTransform = if (input.readBoolean()) {
+                            RasterLayerTransform(
+                                x = input.readFloat(),
+                                y = input.readFloat(),
+                                widthPx = input.readInt(),
+                                heightPx = input.readInt(),
+                                scale = input.readFloat(),
+                                rotationDeg = input.readFloat()
+                            )
+                        } else null
+                        blendMode = input.readUTF()
+                        isLocked = input.readBoolean()
+                        isAlphaLocked = input.readBoolean()
+                        effectsEnabled = input.readBoolean()
+                        hue = input.readFloat()
+                        saturation = input.readFloat()
+                        brightness = input.readFloat()
+                        sourceMetadata = readStringMap(input)
+                    } else {
+                        sourceType = null
+                        rasterTransform = null
+                        blendMode = "normal"
+                        isLocked = false
+                        isAlphaLocked = false
+                        effectsEnabled = false
+                        hue = 0f
+                        saturation = 0f
+                        brightness = 0f
+                        sourceMetadata = emptyMap()
+                    }
                     layers.add(
                         DrawingLayer(
                             id = id,
                             name = name,
                             isVisible = visible,
                             opacity = opacity,
-                            rasterImagePath = rasterPath
+                            rasterImagePath = rasterPath,
+                            sourceType = sourceType,
+                            rasterTransform = rasterTransform,
+                            blendMode = blendMode,
+                            isLocked = isLocked,
+                            isAlphaLocked = isAlphaLocked,
+                            effectsEnabled = effectsEnabled,
+                            hue = hue,
+                            saturation = saturation,
+                            brightness = brightness,
+                            sourceMetadata = sourceMetadata
                         )
                     )
                 }
@@ -277,12 +351,15 @@ object CompactStrokeStorage {
                     )
                 }
 
+                val sourceMetadata = if (version >= 3) readStringMap(input) else emptyMap()
+
                 CanvasProjectData(
                     widthPx = width,
                     heightPx = height,
                     backgroundColorArgb = bgArgb,
                     layers = layers,
-                    strokes = strokes
+                    strokes = strokes,
+                    sourceMetadata = sourceMetadata
                 )
             }
         }.getOrElse {
@@ -294,6 +371,22 @@ object CompactStrokeStorage {
                 strokes = emptyList()
             )
         }
+    }
+
+    private fun writeStringMap(out: DataOutputStream, values: Map<String, String>) {
+        val entries = values.entries.take(1024)
+        out.writeShort(entries.size)
+        entries.forEach { (key, value) ->
+            out.writeUTF(key.take(4096))
+            out.writeUTF(value.take(4096))
+        }
+    }
+
+    private fun readStringMap(input: DataInputStream): Map<String, String> {
+        val size = input.readUnsignedShort().coerceAtMost(1024)
+        val values = LinkedHashMap<String, String>(size)
+        repeat(size) { values[input.readUTF()] = input.readUTF() }
+        return values
     }
 
     private data class BrushKey(
