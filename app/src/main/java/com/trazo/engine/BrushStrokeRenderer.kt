@@ -212,6 +212,7 @@ object BrushStrokeRenderer {
         val paint = obtainStrokePaint()
         paint.shader = null
         paint.colorFilter = null
+        paint.alpha = 255
         if (stroke.isEraser || brush.isEraser) {
             paint.xfermode = clearXfermode
             paint.color = Color.BLACK
@@ -373,6 +374,7 @@ object BrushStrokeRenderer {
         val g = Color.green(colorArgb)
         val b = Color.blue(colorArgb)
         val baseAlpha = (finalOpacity * 255f).toInt().coerceIn(2, 255)
+        paint.alpha = 255
 
         if (isEraser) {
             paint.shader = null

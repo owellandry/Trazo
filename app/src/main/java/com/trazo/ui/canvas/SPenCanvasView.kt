@@ -255,21 +255,21 @@ class SPenCanvasView(context: Context) : View(context) {
     fun resetRotationOnly() {
         viewRotationDeg = 0f
         rebuildTransformMatrices()
-        emitTelemetry()
+        emitTelemetry(force = true)
         invalidate()
     }
 
     fun rotateByDegrees(deltaDeg: Float) {
         viewRotationDeg = normalizeDegrees(viewRotationDeg + deltaDeg)
         rebuildTransformMatrices()
-        emitTelemetry()
+        emitTelemetry(force = true)
         invalidate()
     }
 
     fun toggleFlipHorizontal() {
         isFlippedHorizontal = !isFlippedHorizontal
         rebuildTransformMatrices()
-        emitTelemetry()
+        emitTelemetry(force = true)
         invalidate()
     }
 
@@ -579,7 +579,7 @@ class SPenCanvasView(context: Context) : View(context) {
         viewCenterY = height * 0.5f
         hasInitializedViewport = true
         rebuildTransformMatrices()
-        emitTelemetry()
+        emitTelemetry(force = true)
     }
 
     private fun rebuildTransformMatrices() {
@@ -860,6 +860,7 @@ class SPenCanvasView(context: Context) : View(context) {
                 }
                 isTransforming = false
                 maxPointersInGesture = 0
+                emitTelemetry(force = true)
                 parent?.requestDisallowInterceptTouchEvent(false)
             } else if (action == MotionEvent.ACTION_CANCEL) {
                 isTransforming = false

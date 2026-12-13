@@ -470,6 +470,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun saveNow(onSaved: (() -> Unit)? = null) {
         autoSaveJob?.cancel()
         viewModelScope.launch {
+            val art = _canvasState.value.artwork
+            val proj = _canvasState.value.project
+            if (art == null || proj == null) {
+                onSaved?.invoke()
+                return@launch
+            }
             persistCurrentProject(refreshThumbnail = true, onJournalSaved = onSaved)
         }
     }
@@ -502,8 +508,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             } finally {
                 if (!thumb.isRecycled) thumb.recycle()
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
-            // The journal write already ran before a thumbnail failure when leaving the canvas.
+            // A failed thumbnail still leaves the journal write from this save.
         }
     }
 
