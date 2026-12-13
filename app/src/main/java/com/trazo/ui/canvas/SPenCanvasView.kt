@@ -542,17 +542,17 @@ class SPenCanvasView(context: Context) : View(context) {
     ): Boolean {
         project ?: return false
         val top = project.layers.lastOrNull { it.isVisible && it.opacity > 0.005f } ?: return false
-        return layerId == top.id && top.opacity >= 0.999f && top.blendMode.equals("normal", ignoreCase = true)
+        return layerId == top.id && top.opacity >= 0.999999f && top.blendMode.equals("normal", ignoreCase = true)
     }
 
     private fun shouldUseSharpOverlay(stroke: DrawingStroke, project: CanvasProjectData?): Boolean {
         if (stroke.isEraser || stroke.brush.isEraser || !strokeBakesOnFlattenedTop(stroke.layerId, project)) return false
         val scaleFromNative = bufferSpec?.scaleFromNative ?: 1f
-        return viewScale > scaleFromNative * 1.01f
+        return viewScale > scaleFromNative * 1.01f || hasSharpOverlayForLayer(stroke.layerId)
     }
 
     private fun addSharpStrokeOverlay(stroke: DrawingStroke) {
-        if (!sharpStrokeOverlayIds.add(stroke.id) || stroke.points.isEmpty()) return
+        if (stroke.points.isEmpty() || !sharpStrokeOverlayIds.add(stroke.id)) return
         var left = Float.POSITIVE_INFINITY
         var top = Float.POSITIVE_INFINITY
         var right = Float.NEGATIVE_INFINITY
@@ -618,7 +618,7 @@ class SPenCanvasView(context: Context) : View(context) {
 
     private fun seedRecentSharpOverlays(project: CanvasProjectData) {
         val top = project.layers.lastOrNull { it.isVisible && it.opacity > 0.005f } ?: return
-        if (top.opacity < 0.999f || !top.blendMode.equals("normal", ignoreCase = true)) return
+        if (top.opacity < 0.999999f || !top.blendMode.equals("normal", ignoreCase = true)) return
         val topStrokes = project.strokes.filter { it.layerId == top.id }
         val lastEraserIndex = topStrokes.indexOfLast { it.isEraser || it.brush.isEraser }
         topStrokes.drop(lastEraserIndex + 1).asReversed().take(24).asReversed()
@@ -747,10 +747,13 @@ class SPenCanvasView(context: Context) : View(context) {
         val bx = (cx * spec.scaleFromNative).roundToInt()
         val by = (cy * spec.scaleFromNative).roundToInt()
 
-        val pixel = if (bmp != null && !bmp.isRecycled && bx in 0 until bmp.width && by in 0 until bmp.height) {
+        var pixel = if (bmp != null && !bmp.isRecycled && bx in 0 until bmp.width && by in 0 until bmp.height) {
             bmp.getPixel(bx, by)
         } else {
             Color.TRANSPARENT
+        }
+        if (sharpStrokeOverlays.any { it.bounds.contains(cx, cy) }) {
+            pixel = sampleSharpOverlaysOverPixel(cx, cy, pixel, project)
         }
 
         val alpha = Color.alpha(pixel)
@@ -764,6 +767,30 @@ class SPenCanvasView(context: Context) : View(context) {
         val g = (Color.green(pixel) * f + Color.green(baseBg) * (1f - f)).roundToInt().coerceIn(0, 255)
         val b = (Color.blue(pixel) * f + Color.blue(baseBg) * (1f - f)).roundToInt().coerceIn(0, 255)
         return Color.rgb(r, g, b)
+    }
+
+    private fun sampleSharpOverlaysOverPixel(
+        canvasX: Float,
+        canvasY: Float,
+        basePixel: Int,
+        project: CanvasProjectData
+    ): Int {
+        val topLayerId = project.layers.lastOrNull { it.isVisible && it.opacity > 0.005f }?.id ?: return basePixel
+        val sampleBitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        sampleBitmap.density = Bitmap.DENSITY_NONE
+        return try {
+            sampleBitmap.setPixel(0, 0, basePixel)
+            val sampleCanvas = Canvas(sampleBitmap)
+            sampleCanvas.translate(0.5f - canvasX, 0.5f - canvasY)
+            sharpStrokeOverlays.forEach { overlay ->
+                if (overlay.stroke.layerId == topLayerId && overlay.bounds.contains(canvasX, canvasY)) {
+                    BrushStrokeRenderer.renderStroke(sampleCanvas, overlay.stroke, scale = 1f)
+                }
+            }
+            sampleBitmap.getPixel(0, 0)
+        } finally {
+            sampleBitmap.recycle()
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -809,6 +836,22 @@ class SPenCanvasView(context: Context) : View(context) {
             bitmapDst.set(0f, 0f, bmp.width * invScale, bmp.height * invScale)
             bitmapSrc.set(0, 0, bmp.width, bmp.height)
             canvas.drawBitmap(bmp, bitmapSrc, bitmapDst, bitmapPaint)
+        }
+
+        val topVisibleLayer = project.layers.lastOrNull { it.isVisible && it.opacity > 0.005f }
+        if (topVisibleLayer != null && topVisibleLayer.opacity >= 0.999999f &&
+            topVisibleLayer.blendMode.equals("normal", ignoreCase = true) && sharpStrokeOverlays.isNotEmpty()
+        ) {
+            updateVisibleCanvasBounds()
+            sharpStrokeOverlays.forEach { overlay ->
+                val bounds = overlay.bounds
+                if (overlay.stroke.layerId == topVisibleLayer.id &&
+                    bounds.right >= visibleCanvasBounds.left && bounds.left <= visibleCanvasBounds.right &&
+                    bounds.bottom >= visibleCanvasBounds.top && bounds.top <= visibleCanvasBounds.bottom
+                ) {
+                    BrushStrokeRenderer.renderStroke(canvas, overlay.stroke, scale = 1f)
+                }
+            }
         }
 
         if (isDrawingStroke && activePoints.isNotEmpty()) {
@@ -899,6 +942,29 @@ class SPenCanvasView(context: Context) : View(context) {
             loupeRingPaint.strokeWidth = 1.6f * density
             canvas.drawCircle(eyedropperScreenX, eyedropperScreenY, 6f * density, loupeRingPaint)
         }
+    }
+
+    private fun updateVisibleCanvasBounds() {
+        visibleCanvasCorners[0] = 0f
+        visibleCanvasCorners[1] = 0f
+        visibleCanvasCorners[2] = width.toFloat()
+        visibleCanvasCorners[3] = 0f
+        visibleCanvasCorners[4] = width.toFloat()
+        visibleCanvasCorners[5] = height.toFloat()
+        visibleCanvasCorners[6] = 0f
+        visibleCanvasCorners[7] = height.toFloat()
+        screenToCanvasMatrix.mapPoints(visibleCanvasCorners)
+        var left = Float.POSITIVE_INFINITY
+        var top = Float.POSITIVE_INFINITY
+        var right = Float.NEGATIVE_INFINITY
+        var bottom = Float.NEGATIVE_INFINITY
+        for (index in 0 until 8 step 2) {
+            left = min(left, visibleCanvasCorners[index])
+            top = min(top, visibleCanvasCorners[index + 1])
+            right = max(right, visibleCanvasCorners[index])
+            bottom = max(bottom, visibleCanvasCorners[index + 1])
+        }
+        visibleCanvasBounds.set(left, top, right, bottom)
     }
 
     override fun onHoverEvent(event: MotionEvent): Boolean {
