@@ -40,12 +40,18 @@ class StrokeRenderCursor {
     var leftoverDist: Float = 0f
     var stampCounter: Int = 0
     var drewSingleDot: Boolean = false
+    var ribbonX: Float = Float.NaN
+    var ribbonY: Float = Float.NaN
+    var ribbonRadius: Float = 0f
 
     fun reset() {
         segmentIndex = 0
         leftoverDist = 0f
         stampCounter = 0
         drewSingleDot = false
+        ribbonX = Float.NaN
+        ribbonY = Float.NaN
+        ribbonRadius = 0f
     }
 }
 
@@ -234,12 +240,9 @@ object BrushStrokeRenderer {
                 colorArgb = stroke.colorArgb,
                 isEraser = isEraser,
                 scale = scale,
-                baseR = baseR
+                baseR = baseR,
+                cursor = cursor
             )
-            if (cursor != null) {
-                cursor.segmentIndex = max(0, pts.size - 1)
-                cursor.drewSingleDot = true
-            }
             return
         }
 
@@ -316,7 +319,8 @@ object BrushStrokeRenderer {
         colorArgb: Int,
         isEraser: Boolean,
         scale: Float,
-        baseR: Float
+        baseR: Float,
+        cursor: StrokeRenderCursor?
     ) {
         val paint = obtainStrokePaint()
         paint.shader = null
@@ -326,7 +330,11 @@ object BrushStrokeRenderer {
         val g = Color.green(colorArgb)
         val b = Color.blue(colorArgb)
 
-        val avgPressure = computeAveragePressure(pts)
+        val avgPressure = if (cursor != null && brush.pressureOpacitySensitivity <= 0.001f) {
+            1f
+        } else {
+            computeAveragePressure(pts)
+        }
         val opFromP = (1f - brush.pressureOpacitySensitivity) +
             brush.pressureOpacitySensitivity * (0.15f + 0.85f * avgPressure)
         val strokeOpacity = (brush.opacity * opFromP).coerceIn(0.02f, 1.0f)
@@ -349,6 +357,20 @@ object BrushStrokeRenderer {
         }
 
         try {
+            if (cursor != null) {
+                renderIncrementalRoundRibbon(
+                    canvas = canvas,
+                    path = ribbonPathLocal.get() ?: Path().also { ribbonPathLocal.set(it) },
+                    paint = paint,
+                    pts = pts,
+                    brush = brush,
+                    scale = scale,
+                    baseR = baseR,
+                    cursor = cursor
+                )
+                return
+            }
+
             if (pts.size == 1) {
                 val p = pts[0]
                 val rad = computeStampRadius(baseR, brush, p.pressure, p.tilt, taperFactor = 1f)
@@ -420,6 +442,94 @@ object BrushStrokeRenderer {
             }
             paint.xfermode = null
         }
+    }
+
+    /**
+     * Appends only spline segments whose following sample is known, keeping the in-progress
+     * round stroke on a raster preview instead of rebuilding all its geometry on every frame.
+     * The final committed stroke still uses renderContinuousRoundRibbon above.
+     */
+    private fun renderIncrementalRoundRibbon(
+        canvas: Canvas,
+        path: Path,
+        paint: Paint,
+        pts: List<StrokePoint>,
+        brush: BrushConfig,
+        scale: Float,
+        baseR: Float,
+        cursor: StrokeRenderCursor
+    ) {
+        if (pts.isEmpty()) return
+        if (!cursor.drewSingleDot) {
+            val first = pts.first()
+            val radius = computeStampRadius(
+                baseR = baseR,
+                brush = brush,
+                pressure = first.pressure,
+                tilt = first.tilt,
+                taperFactor = computeTaper(0f, brush.taper)
+            )
+            cursor.ribbonX = first.x * scale
+            cursor.ribbonY = first.y * scale
+            cursor.ribbonRadius = radius
+            canvas.drawCircle(cursor.ribbonX, cursor.ribbonY, radius, paint)
+            cursor.drewSingleDot = true
+        }
+
+        val totalSegments = pts.size - 1
+        var index = cursor.segmentIndex.coerceIn(0, totalSegments)
+        val lastStableSegment = totalSegments - 1
+        val smoothFactor = brush.smoothing.coerceIn(0f, 0.95f)
+
+        while (index < lastStableSegment) {
+            val p0 = pts[index]
+            val p1 = pts[index + 1]
+            val prev = if (index > 0) pts[index - 1] else p0
+            val next = pts[index + 2]
+            val x0 = p0.x * scale
+            val y0 = p0.y * scale
+            val x1 = p1.x * scale
+            val y1 = p1.y * scale
+            val segDist = hypot(x1 - x0, y1 - y0)
+            val ctrlX = ((x0 + x1) * 0.5f) +
+                ((x0 - prev.x * scale) - (next.x * scale - x1)) * (0.12f * smoothFactor)
+            val ctrlY = ((y0 + y1) * 0.5f) +
+                ((y0 - prev.y * scale) - (next.y * scale - y1)) * (0.12f * smoothFactor)
+
+            if (segDist >= 0.01f) {
+                val targetSubLen = max(2.0f, min(8.0f, baseR * 0.45f))
+                val steps = ceil((segDist / targetSubLen).toDouble()).toInt().coerceIn(1, 24)
+                var previousX = if (cursor.ribbonX.isNaN()) x0 else cursor.ribbonX
+                var previousY = if (cursor.ribbonY.isNaN()) y0 else cursor.ribbonY
+                var previousRadius = if (cursor.ribbonX.isNaN()) {
+                    computeStampRadius(baseR, brush, p0.pressure, p0.tilt, computeTaper(0f, brush.taper))
+                } else cursor.ribbonRadius
+
+                for (step in 1..steps) {
+                    val t = step.toFloat() / steps.toFloat()
+                    val invT = 1f - t
+                    val x = (invT * invT * x0) + (2f * invT * t * ctrlX) + (t * t * x1)
+                    val y = (invT * invT * y0) + (2f * invT * t * ctrlY) + (t * t * y1)
+                    val pressure = p0.pressure + (p1.pressure - p0.pressure) * t
+                    val tilt = p0.tilt + (p1.tilt - p0.tilt) * t
+                    val progress = (index + t) / max(1, totalSegments).toFloat()
+                    val radius = computeStampRadius(baseR, brush, pressure, tilt, computeTaper(progress, brush.taper))
+                    drawTaperedCapsule(canvas, path, paint, previousX, previousY, previousRadius, x, y, radius)
+                    previousX = x
+                    previousY = y
+                    previousRadius = radius
+                }
+                cursor.ribbonX = previousX
+                cursor.ribbonY = previousY
+                cursor.ribbonRadius = previousRadius
+            } else {
+                cursor.ribbonX = x1
+                cursor.ribbonY = y1
+                cursor.ribbonRadius = computeStampRadius(baseR, brush, p1.pressure, p1.tilt, 1f)
+            }
+            index++
+        }
+        cursor.segmentIndex = index
     }
 
     /**

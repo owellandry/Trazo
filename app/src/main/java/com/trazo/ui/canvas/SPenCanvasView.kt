@@ -24,6 +24,7 @@ import com.trazo.data.model.DrawingStroke
 import com.trazo.data.model.StrokePoint
 import com.trazo.engine.BrushStrokeRenderer
 import com.trazo.engine.MemoryBudgetManager
+import com.trazo.engine.StrokeRenderCursor
 import com.trazo.engine.WorkingBufferSpec
 import java.util.UUID
 import kotlin.math.abs
@@ -122,6 +123,12 @@ class SPenCanvasView(context: Context) : View(context) {
     private var activeStrokeBrush: BrushConfig? = null
     private var activeStrokeIsEraser = false
     private var activeStrokeId = ""
+    private var liveEraserPreviewBitmap: Bitmap? = null
+    private var liveEraserPreviewCanvas: Canvas? = null
+    private var liveEraserPreviewScale = 1f
+    private val liveEraserPreviewCursor = StrokeRenderCursor()
+    private val liveEraserPreviewPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = 140 }
+    private val liveEraserPreviewBounds = RectF()
 
     // Multi-touch transform & tap gesture detector state
     private var isTransforming = false
@@ -271,6 +278,7 @@ class SPenCanvasView(context: Context) : View(context) {
         renderGeneration++
         fullRenderInFlight = false
         queuedProject = null
+        clearLiveEraserPreview()
         committedCanvas = null
         committedBitmap?.let { if (!it.isRecycled) it.recycle() }
         committedBitmap = null
@@ -355,12 +363,19 @@ class SPenCanvasView(context: Context) : View(context) {
                 index++
                 continue
             }
-            if (stroke.isEraser || stroke.brush.isEraser || !strokeBakesOnFlattenedTop(stroke.layerId)) {
+            val isEraser = stroke.isEraser || stroke.brush.isEraser
+            if (isEraser && !canApplyEraserIncrementally(project, stroke)) {
+                bakedAheadIds.clear()
+                requestFullRender(project, revision)
+                return false
+            }
+            if (!isEraser && !strokeBakesOnFlattenedTop(stroke.layerId)) {
                 bakedAheadIds.clear()
                 requestFullRender(project, revision)
                 return false
             }
             BrushStrokeRenderer.renderStroke(canvas, stroke, scale = scale)
+            if (isEraser) pendingBake.removeAll { it.id == stroke.id }
             index++
         }
         bakedStrokeCount = project.strokes.size
@@ -371,7 +386,8 @@ class SPenCanvasView(context: Context) : View(context) {
     private fun requestFullRender(project: CanvasProjectData, revision: Int) {
         val spec = bufferSpec ?: return
         val canvas = committedCanvas
-        val heavy = project.strokes.size > 60 || project.hasRasterLayers
+        val hasEraserStrokes = project.strokes.any { it.isEraser || it.brush.isEraser }
+        val heavy = project.strokes.size > 60 || project.hasRasterLayers || hasEraserStrokes
         if (!heavy && canvas != null) {
             BrushStrokeRenderer.renderProject(
                 targetCanvas = canvas,
@@ -464,8 +480,13 @@ class SPenCanvasView(context: Context) : View(context) {
         if (pendingBake.isEmpty()) return true
         val canvas = committedCanvas ?: return true
         val scale = bufferSpec?.scaleFromNative ?: return true
+        val project = currentProject
         for (stroke in pendingBake) {
-            if (stroke.isEraser || stroke.brush.isEraser || !strokeBakesOnFlattenedTop(stroke.layerId)) {
+            val isEraser = stroke.isEraser || stroke.brush.isEraser
+            if (isEraser && (project == null || !canApplyEraserIncrementally(project, stroke))) {
+                return false
+            }
+            if (!isEraser && !strokeBakesOnFlattenedTop(stroke.layerId)) {
                 return false
             }
             BrushStrokeRenderer.renderStroke(canvas, stroke, scale = scale)
@@ -479,6 +500,78 @@ class SPenCanvasView(context: Context) : View(context) {
         val project = currentProject ?: return true
         val top = project.layers.lastOrNull { it.isVisible && it.opacity > 0.005f } ?: return true
         return layerId == top.id && top.opacity >= 0.999f
+    }
+
+    /** Clearing the flattened buffer is exact only when one visible layer contributes pixels. */
+    private fun canApplyEraserIncrementally(project: CanvasProjectData, stroke: DrawingStroke): Boolean {
+        val onlyVisibleLayer = project.layers
+            .asSequence()
+            .filter { it.isVisible && it.opacity > 0.005f }
+            .singleOrNull() ?: return false
+        return stroke.layerId == onlyVisibleLayer.id
+    }
+
+    private fun prepareLiveEraserPreview() {
+        clearLiveEraserPreview()
+        val brush = activeStrokeBrush ?: return
+        if (!activeStrokeIsEraser || brush.nibShape == com.trazo.data.model.BrushNibShape.BRISTLE ||
+            width <= 0 || height <= 0
+        ) return
+
+        // Keep the transient preview bounded on large tablets; the committed render stays full quality.
+        liveEraserPreviewScale = min(1f, 1600f / max(width, height).toFloat())
+        val bitmapWidth = max(1, (width * liveEraserPreviewScale).roundToInt())
+        val bitmapHeight = max(1, (height * liveEraserPreviewScale).roundToInt())
+        val bitmap = runCatching {
+            Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888)
+        }.getOrNull() ?: return
+        bitmap.density = Bitmap.DENSITY_NONE
+        val previewCanvas = Canvas(bitmap)
+        previewCanvas.scale(liveEraserPreviewScale, liveEraserPreviewScale)
+        previewCanvas.concat(canvasToScreenMatrix)
+        currentProject?.let { project ->
+            previewCanvas.clipRect(0f, 0f, project.widthPx.toFloat(), project.heightPx.toFloat())
+        }
+        liveEraserPreviewBitmap = bitmap
+        liveEraserPreviewCanvas = previewCanvas
+        liveEraserPreviewCursor.reset()
+    }
+
+    private fun updateLiveEraserPreview() {
+        val canvas = liveEraserPreviewCanvas ?: return
+        val brush = activeStrokeBrush ?: return
+        if (activePoints.isEmpty()) return
+
+        // The preview is a solid cyan mask with opacity applied once when composited, avoiding
+        // repeated alpha buildup where incremental round-ribbon segments meet.
+        val previewBrush = brush.copy(
+            isEraser = false,
+            opacity = 1f,
+            pressureOpacitySensitivity = 0f,
+            taper = 0f
+        )
+        val previewStroke = DrawingStroke(
+            id = activeStrokeId,
+            layerId = activeLayerId,
+            brush = previewBrush,
+            colorArgb = Color.rgb(54, 209, 220),
+            isEraser = false,
+            points = activePoints
+        )
+        BrushStrokeRenderer.renderStroke(
+            canvas = canvas,
+            stroke = previewStroke,
+            scale = 1f,
+            cursor = liveEraserPreviewCursor
+        )
+    }
+
+    private fun clearLiveEraserPreview() {
+        liveEraserPreviewBitmap?.let { if (!it.isRecycled) it.recycle() }
+        liveEraserPreviewBitmap = null
+        liveEraserPreviewCanvas = null
+        liveEraserPreviewCursor.reset()
+        liveEraserPreviewScale = 1f
     }
 
     private fun ensureRenderThread(): Handler {
@@ -596,32 +689,39 @@ class SPenCanvasView(context: Context) : View(context) {
         }
 
         if (isDrawingStroke && activePoints.isNotEmpty()) {
-            val brush = activeStrokeBrush ?: activeBrush
-            if (brush != null) {
-                val liveStroke = if (activeStrokeIsEraser) {
-                    DrawingStroke(
-                        id = activeStrokeId,
-                        layerId = activeLayerId,
-                        brush = brush.copy(isEraser = false, opacity = 0.45f),
-                        colorArgb = Color.argb(140, 54, 209, 220),
-                        isEraser = false,
-                        points = activePoints
-                    )
-                } else {
-                    DrawingStroke(
-                        id = activeStrokeId,
-                        layerId = activeLayerId,
-                        brush = brush,
-                        colorArgb = activeColorArgb,
-                        isEraser = false,
-                        points = activePoints
-                    )
+            if (liveEraserPreviewBitmap == null) {
+                val brush = activeStrokeBrush ?: activeBrush
+                if (brush != null) {
+                    val liveStroke = if (activeStrokeIsEraser) {
+                        DrawingStroke(
+                            id = activeStrokeId,
+                            layerId = activeLayerId,
+                            brush = brush.copy(isEraser = false, opacity = 0.45f),
+                            colorArgb = Color.argb(140, 54, 209, 220),
+                            isEraser = false,
+                            points = activePoints
+                        )
+                    } else {
+                        DrawingStroke(
+                            id = activeStrokeId,
+                            layerId = activeLayerId,
+                            brush = brush,
+                            colorArgb = activeColorArgb,
+                            isEraser = false,
+                            points = activePoints
+                        )
+                    }
+                    BrushStrokeRenderer.renderStroke(canvas = canvas, stroke = liveStroke, scale = 1f)
                 }
-                BrushStrokeRenderer.renderStroke(canvas = canvas, stroke = liveStroke, scale = 1f)
             }
         }
 
         canvas.restore()
+
+        liveEraserPreviewBitmap?.takeIf { !it.isRecycled }?.let { preview ->
+            liveEraserPreviewBounds.set(0f, 0f, width.toFloat(), height.toFloat())
+            canvas.drawBitmap(preview, null, liveEraserPreviewBounds, liveEraserPreviewPaint)
+        }
 
         // Crisp border frame
         borderPaint.strokeWidth = max(1f, 1.5f / viewScale)
@@ -845,6 +945,10 @@ class SPenCanvasView(context: Context) : View(context) {
 
                 activePoints.clear()
                 appendPointerSample(event, 0, isStylus)
+                if (activeStrokeIsEraser) {
+                    prepareLiveEraserPreview()
+                    updateLiveEraserPreview()
+                }
 
                 if (gestureSettings.longPressEyedropper && !activeStrokeIsEraser) {
                     uiHandler.removeCallbacks(longPressEyedropperRunnable)
@@ -874,7 +978,10 @@ class SPenCanvasView(context: Context) : View(context) {
                     if (appendIfMoved(StrokePoint(hx, hy, hPressure, hTilt, hOrient))) addedPoint = true
                 }
                 if (appendPointerSample(event, idx, isStylus)) addedPoint = true
-                if (addedPoint) invalidate()
+                if (addedPoint) {
+                    updateLiveEraserPreview()
+                    invalidate()
+                }
             }
 
             MotionEvent.ACTION_UP -> {
@@ -1031,6 +1138,7 @@ class SPenCanvasView(context: Context) : View(context) {
         isDrawingStroke = false
         activePointerId = MotionEvent.INVALID_POINTER_ID
         activePoints.clear()
+        clearLiveEraserPreview()
         lastPressure = 0f
         emitTelemetry(force = true)
         invalidate()
@@ -1040,6 +1148,7 @@ class SPenCanvasView(context: Context) : View(context) {
         isDrawingStroke = false
         activePointerId = MotionEvent.INVALID_POINTER_ID
         activePoints.clear()
+        clearLiveEraserPreview()
         lastPressure = 0f
         invalidate()
     }

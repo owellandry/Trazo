@@ -32,12 +32,14 @@ class ArtworkRepository(
         .map { list -> list.map { it.toBrushConfig() } }
 
     suspend fun ensureBuiltInBrushesSeeded() = withContext(Dispatchers.IO) {
-        if (brushDao.countBrushes() == 0) {
-            val entities = BuiltInBrushes.defaults.mapIndexed { idx, config ->
-                BrushEntity.fromBrushConfig(config, sortOrder = idx)
+        // Add newly introduced presets to existing installs without overwriting built-ins
+        // that users have already customized in the brush editor.
+        val existingIds = brushDao.getBuiltInBrushIds().toHashSet()
+        val missingPresets = BuiltInBrushes.defaults
+            .mapIndexedNotNull { idx, config ->
+                if (config.id in existingIds) null else BrushEntity.fromBrushConfig(config, sortOrder = idx)
             }
-            brushDao.upsertBrushes(entities)
-        }
+        if (missingPresets.isNotEmpty()) brushDao.upsertBrushes(missingPresets)
     }
 
     suspend fun saveBrush(brush: BrushConfig) = withContext(Dispatchers.IO) {
