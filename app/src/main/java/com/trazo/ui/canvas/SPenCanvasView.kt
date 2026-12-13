@@ -82,6 +82,7 @@ class SPenCanvasView(context: Context) : View(context) {
     var onThreeFingerTapRedo: (() -> Unit)? = null
     var onFourFingerTapFullscreen: (() -> Unit)? = null
     var onEyedropperColorPicked: ((Int) -> Unit)? = null
+    var onLockedLayerDrawAttempt: (() -> Unit)? = null
 
     private var currentProject: CanvasProjectData? = null
     private var bufferSpec: WorkingBufferSpec? = null
@@ -122,6 +123,8 @@ class SPenCanvasView(context: Context) : View(context) {
     private val activePoints = ArrayList<StrokePoint>(256)
     private var activeStrokeBrush: BrushConfig? = null
     private var activeStrokeIsEraser = false
+    private var activeStrokeIsStylus = false
+    private var ignoreGestureUntilAllUp = false
     private var activeStrokeId = ""
     private var liveEraserPreviewBitmap: Bitmap? = null
     private var liveEraserPreviewCanvas: Canvas? = null
@@ -877,6 +880,52 @@ class SPenCanvasView(context: Context) : View(context) {
             return true
         }
 
+        val actionIndex = if (pointerCount > 0) event.actionIndex.coerceIn(0, pointerCount - 1) else 0
+        val actionToolType = if (pointerCount > 0) event.getToolType(actionIndex) else MotionEvent.TOOL_TYPE_UNKNOWN
+        val actionIsStylus = actionToolType == MotionEvent.TOOL_TYPE_STYLUS ||
+            actionToolType == MotionEvent.TOOL_TYPE_ERASER
+
+        // Keep the pen in control when the other hand rests on the screen. Palm pointers must
+        // not cancel the stroke or turn it into a canvas transform.
+        if (isDrawingStroke && activeStrokeIsStylus) {
+            if (pointerCount > 1) ignoreGestureUntilAllUp = true
+            when (action) {
+                MotionEvent.ACTION_MOVE -> {
+                    val idx = event.findPointerIndex(activePointerId)
+                    if (idx >= 0) appendActiveStrokeMove(event, idx, isStylus = true)
+                }
+                MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
+                    if (event.getPointerId(actionIndex) == activePointerId) {
+                        appendPointerSample(event, actionIndex, isStylus = true)
+                        commitActiveStroke()
+                        ignoreGestureUntilAllUp = pointerCount > 1
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    cancelActiveStroke()
+                    ignoreGestureUntilAllUp = false
+                }
+            }
+            return true
+        }
+
+        if (ignoreGestureUntilAllUp) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                ignoreGestureUntilAllUp = false
+            }
+            return true
+        }
+
+        // If a finger or palm landed first, switch input ownership to the arriving stylus.
+        if (action == MotionEvent.ACTION_POINTER_DOWN && actionIsStylus) {
+            if (isDrawingStroke) cancelActiveStroke()
+            isTransforming = false
+            parent?.requestDisallowInterceptTouchEvent(true)
+            startActiveStroke(event, actionIndex, isStylus = true, nowMs = nowMs)
+            ignoreGestureUntilAllUp = true
+            return true
+        }
+
         // Multi-touch (2+ fingers): Pinch Zoom + 360° Free Rotation + Pan + 2/3/4-Finger Tap Detection
         if (pointerCount >= 2) {
             uiHandler.removeCallbacks(longPressEyedropperRunnable)
@@ -939,60 +988,14 @@ class SPenCanvasView(context: Context) : View(context) {
 
         when (action) {
             MotionEvent.ACTION_DOWN -> {
-                parent?.requestDisallowInterceptTouchEvent(true)
-                val brush = activeBrush ?: return false
-                isHovering = false
-                isDrawingStroke = true
-                activePointerId = event.getPointerId(0)
-                strokeDownTimeMs = nowMs
-                strokeDownScreenX = event.x
-                strokeDownScreenY = event.y
-                activeStrokeId = UUID.randomUUID().toString()
-                activeStrokeBrush = brush
-
-                val stylusEraserActive = toolType == MotionEvent.TOOL_TYPE_ERASER ||
-                    (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
-                activeStrokeIsEraser = isEraserOverride || brush.isEraser || stylusEraserActive
-
-                activePoints.clear()
-                appendPointerSample(event, 0, isStylus)
-                if (activeStrokeIsEraser) {
-                    prepareLiveEraserPreview()
-                    updateLiveEraserPreview()
-                }
-
-                if (gestureSettings.longPressEyedropper && !activeStrokeIsEraser) {
-                    uiHandler.removeCallbacks(longPressEyedropperRunnable)
-                    uiHandler.postDelayed(longPressEyedropperRunnable, 420L)
-                }
-                invalidate()
+                if (!startActiveStroke(event, 0, isStylus, nowMs)) return false
             }
 
             MotionEvent.ACTION_MOVE -> {
                 if (!isDrawingStroke) return true
                 val idx = event.findPointerIndex(activePointerId)
                 if (idx < 0) return true
-
-                val moveDist = hypot(event.getX(idx) - strokeDownScreenX, event.getY(idx) - strokeDownScreenY)
-                if (moveDist > eyedropperSlopPx) {
-                    uiHandler.removeCallbacks(longPressEyedropperRunnable)
-                }
-
-                // Read high-frequency 120Hz/240Hz batched stylus history first!
-                val historySize = event.historySize
-                var addedPoint = false
-                for (h in 0 until historySize) {
-                    val (hx, hy) = screenToCanvas(event.getHistoricalX(idx, h), event.getHistoricalY(idx, h))
-                    val hPressure = normalizePressure(event.getHistoricalPressure(idx, h), isStylus)
-                    val hTilt = if (isStylus) event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, idx, h) else 0f
-                    val hOrient = if (isStylus) event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, idx, h) else 0f
-                    if (appendIfMoved(StrokePoint(hx, hy, hPressure, hTilt, hOrient))) addedPoint = true
-                }
-                if (appendPointerSample(event, idx, isStylus)) addedPoint = true
-                if (addedPoint) {
-                    updateLiveEraserPreview()
-                    invalidate()
-                }
+                appendActiveStrokeMove(event, idx, isStylus)
             }
 
             MotionEvent.ACTION_UP -> {
@@ -1107,6 +1110,77 @@ class SPenCanvasView(context: Context) : View(context) {
         return added
     }
 
+    private fun startActiveStroke(event: MotionEvent, pointerIndex: Int, isStylus: Boolean, nowMs: Long): Boolean {
+        val brush = activeBrush ?: return false
+        val layer = currentProject?.layers?.firstOrNull { it.id == activeLayerId }
+        if (layer?.isLocked == true) {
+            onLockedLayerDrawAttempt?.invoke()
+            return true
+        }
+
+        parent?.requestDisallowInterceptTouchEvent(true)
+        isHovering = false
+        isDrawingStroke = true
+        activePointerId = event.getPointerId(pointerIndex)
+        strokeDownTimeMs = nowMs
+        strokeDownScreenX = event.getX(pointerIndex)
+        strokeDownScreenY = event.getY(pointerIndex)
+        activeStrokeId = UUID.randomUUID().toString()
+        activeStrokeBrush = brush
+        activeStrokeIsStylus = isStylus
+
+        val toolType = event.getToolType(pointerIndex)
+        val stylusEraserActive = toolType == MotionEvent.TOOL_TYPE_ERASER ||
+            (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+        activeStrokeIsEraser = isEraserOverride || brush.isEraser || stylusEraserActive
+
+        activePoints.clear()
+        appendPointerSample(event, pointerIndex, isStylus)
+        if (activeStrokeIsEraser) {
+            prepareLiveEraserPreview()
+            updateLiveEraserPreview()
+        }
+
+        if (gestureSettings.longPressEyedropper && !activeStrokeIsEraser) {
+            uiHandler.removeCallbacks(longPressEyedropperRunnable)
+            uiHandler.postDelayed(longPressEyedropperRunnable, 420L)
+        }
+        invalidate()
+        return true
+    }
+
+    private fun appendActiveStrokeMove(event: MotionEvent, pointerIndex: Int, isStylus: Boolean) {
+        val moveDist = hypot(
+            event.getX(pointerIndex) - strokeDownScreenX,
+            event.getY(pointerIndex) - strokeDownScreenY
+        )
+        if (moveDist > eyedropperSlopPx) {
+            uiHandler.removeCallbacks(longPressEyedropperRunnable)
+        }
+
+        // Read high-frequency 120Hz/240Hz batched stylus history first.
+        var addedPoint = false
+        for (historyIndex in 0 until event.historySize) {
+            val (hx, hy) = screenToCanvas(
+                event.getHistoricalX(pointerIndex, historyIndex),
+                event.getHistoricalY(pointerIndex, historyIndex)
+            )
+            val pressure = normalizePressure(event.getHistoricalPressure(pointerIndex, historyIndex), isStylus)
+            val tilt = if (isStylus) {
+                event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, pointerIndex, historyIndex)
+            } else 0f
+            val orientation = if (isStylus) {
+                event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, pointerIndex, historyIndex)
+            } else 0f
+            if (appendIfMoved(StrokePoint(hx, hy, pressure, tilt, orientation))) addedPoint = true
+        }
+        if (appendPointerSample(event, pointerIndex, isStylus)) addedPoint = true
+        if (addedPoint) {
+            updateLiveEraserPreview()
+            invalidate()
+        }
+    }
+
     private fun normalizePressure(raw: Float, isStylus: Boolean): Float {
         if (isStylus) {
             return raw.coerceIn(0.04f, 1.0f)
@@ -1137,7 +1211,11 @@ class SPenCanvasView(context: Context) : View(context) {
                 timestampMs = System.currentTimeMillis()
             )
             val canvas = committedCanvas
-            val canBake = !activeStrokeIsEraser && strokeBakesOnFlattenedTop(committed.layerId)
+            val canBake = if (activeStrokeIsEraser) {
+                currentProject?.let { canApplyEraserIncrementally(it, committed) } == true
+            } else {
+                strokeBakesOnFlattenedTop(committed.layerId)
+            }
             val scale = bufferSpec?.scaleFromNative ?: 1f
             if (canBake && canvas != null && !fullRenderInFlight) {
                 BrushStrokeRenderer.renderStroke(canvas, committed, scale = scale)
@@ -1148,6 +1226,7 @@ class SPenCanvasView(context: Context) : View(context) {
             onStrokeCommitted?.invoke(committed)
         }
         isDrawingStroke = false
+        activeStrokeIsStylus = false
         activePointerId = MotionEvent.INVALID_POINTER_ID
         activePoints.clear()
         clearLiveEraserPreview()
@@ -1158,6 +1237,7 @@ class SPenCanvasView(context: Context) : View(context) {
 
     private fun cancelActiveStroke() {
         isDrawingStroke = false
+        activeStrokeIsStylus = false
         activePointerId = MotionEvent.INVALID_POINTER_ID
         activePoints.clear()
         clearLiveEraserPreview()

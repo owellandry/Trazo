@@ -71,9 +71,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -146,6 +148,7 @@ fun CanvasScreen(
     onRefreshMemory: () -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
+    val uiScope = rememberCoroutineScope()
     var activePopover by remember { mutableStateOf(ActiveCanvasPopover.NONE) }
     var tabletDockVisible by remember { mutableStateOf(true) }
     var tabletDockTab by remember { mutableStateOf(TabletDockTab.COLOR) }
@@ -238,6 +241,11 @@ fun CanvasScreen(
                             onStrokeCommitted(stroke)
                         }
                         view.onTelemetryChanged = onTelemetryUpdate
+                        view.onLockedLayerDrawAttempt = {
+                            uiScope.launch {
+                                snackbarHostState.showSnackbar("No puedes pintar porque esta capa está bloqueada.")
+                            }
+                        }
                         view.onTwoFingerTapUndo = {
                             if (state.canUndo) {
                                 onUndo()
