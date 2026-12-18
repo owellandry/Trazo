@@ -19,6 +19,8 @@ import com.trazo.data.storage.SketchImportProgress
 import com.trazo.data.storage.SketchImporter
 import com.trazo.engine.BrushStrokeRenderer
 import com.trazo.engine.BucketFillEngine
+import com.trazo.engine.FillReferenceMode
+import com.trazo.engine.PressureCalibration
 import com.trazo.engine.ExportResult
 import com.trazo.engine.MemoryBudgetManager
 import com.trazo.engine.MemoryTelemetry
@@ -82,7 +84,11 @@ data class CanvasSessionState(
     ),
     val stylusOnlyMode: Boolean = false,
     val isEraserMode: Boolean = false,
-    val gestureSettings: CanvasGestureSettings = CanvasGestureSettings(),
+    val fillReferenceMode: FillReferenceMode = FillReferenceMode.VISIBLE_LAYERS,
+    val gestureSettings: CanvasGestureSettings = CanvasGestureSettings(
+        pressureGamma = PressureCalibration.gamma,
+        pressureGain = PressureCalibration.gain
+    ),
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val isSaving: Boolean = false,
@@ -410,9 +416,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setFillReferenceMode(mode: FillReferenceMode) {
+        _canvasState.update { it.copy(fillReferenceMode = mode) }
+    }
+
     fun fillCanvasAt(
-        referenceBitmap: Bitmap,
-        referenceScale: Float,
         canvasX: Float,
         canvasY: Float,
         colorArgb: Int
@@ -429,20 +437,31 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         _canvasState.update { it.copy(isFillingBucket = true, saveError = null) }
         viewModelScope.launch {
-            var mask: Bitmap? = null
             var mergedMask: Bitmap? = null
             try {
-                val fillResult = withContext(Dispatchers.Default) {
-                    BucketFillEngine.createFill(
-                        reference = referenceBitmap,
-                        referenceScale = referenceScale,
-                        canvasX = canvasX,
-                        canvasY = canvasY,
-                        fillColorArgb = colorArgb
+                val inputs = withContext(Dispatchers.Default) {
+                    BrushStrokeRenderer.renderFillInputs(
+                        project = project,
+                        mode = initialState.fillReferenceMode,
+                        activeLayerId = initialState.activeLayerId,
+                        targetLayerId = targetLayer.id
                     )
                 }
-                mask = fillResult?.mask
-                if (mask == null) {
+                val fillResult = try {
+                    withContext(Dispatchers.Default) {
+                        BucketFillEngine.createFill(
+                            reference = inputs.reference,
+                            referenceScale = 1f,
+                            canvasX = canvasX,
+                            canvasY = canvasY,
+                            fillColorArgb = colorArgb,
+                            lineCoverage = inputs.lineCoverage
+                        )
+                    }
+                } finally {
+                    inputs.recycle()
+                }
+                if (fillResult == null) {
                     _canvasState.update {
                         if (it.artwork?.id == artwork.id) {
                             it.copy(isFillingBucket = false, saveError = "No se encontró una región para rellenar.")
@@ -479,14 +498,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
                 mergedMask = withContext(Dispatchers.Default) {
-                    val recoloredExisting = BucketFillEngine.recolorExistingFillMask(
+                    BucketFillEngine.composeFillBitmap(
                         existingPath = existingFillLayer?.rasterImagePath,
                         fill = requireNotNull(fillResult),
                         fillColorArgb = colorArgb
-                    )
-                    recoloredExisting ?: BucketFillEngine.mergeFillMasks(
-                        existingFillLayer?.rasterImagePath,
-                        requireNotNull(mask)
                     )
                 }
                 val rasterPath = repository.saveBucketFillBitmap(artwork.id, requireNotNull(mergedMask))
@@ -497,21 +512,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     latestProject.layers.none { it.id == targetLayer.id }
                 ) return@launch
 
-                val updatedLayers = if (existingFillLayer != null) {
-                    latestProject.layers.map { layer ->
-                        if (layer.id == existingFillLayer.id) layer.copy(rasterImagePath = rasterPath) else layer
-                    }
-                } else {
-                    val targetIndex = latestProject.layers.indexOfFirst { it.id == targetLayer.id }
-                    val fillLayer = DrawingLayer(
-                        id = UUID.randomUUID().toString(),
-                        name = "Relleno",
-                        rasterImagePath = rasterPath,
-                        sourceType = "bucket_fill",
-                        sourceMetadata = mapOf("targetLayerId" to targetLayer.id)
-                    )
-                    latestProject.layers.toMutableList().apply { add(targetIndex, fillLayer) }
-                }
+                val fillLayer = DrawingLayer(
+                    id = existingFillLayer?.id ?: UUID.randomUUID().toString(),
+                    name = "Relleno",
+                    rasterImagePath = rasterPath,
+                    sourceType = "bucket_fill",
+                    sourceMetadata = mapOf("targetLayerId" to targetLayer.id)
+                )
+                val updatedLayers = BucketFillEngine.placeFillLayer(
+                    layers = latestProject.layers,
+                    targetLayerId = targetLayer.id,
+                    fillLayer = fillLayer,
+                    existingFillId = existingFillLayer?.id
+                )
 
                 pushUndoSnapshot(latestProject)
                 val updatedStrokes = if (recolorStrokeIds.isEmpty()) {
@@ -548,7 +561,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     } else it
                 }
             } finally {
-                mask?.takeIf { !it.isRecycled }?.recycle()
                 mergedMask?.takeIf { !it.isRecycled }?.recycle()
                 _canvasState.update {
                     if (it.artwork?.id == artwork.id && it.isFillingBucket) it.copy(isFillingBucket = false) else it
@@ -566,6 +578,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateGestureSettings(settings: CanvasGestureSettings) {
+        PressureCalibration.save(getApplication(), settings.pressureGamma, settings.pressureGain)
         _canvasState.update { it.copy(gestureSettings = settings) }
     }
 

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -72,8 +73,10 @@ import com.trazo.R
 import com.trazo.data.model.BrushConfig
 import com.trazo.data.model.BrushNibShape
 import com.trazo.data.model.DrawingStroke
+import com.trazo.data.model.ResponseCurve
 import com.trazo.data.model.StrokePoint
 import com.trazo.engine.BrushStrokeRenderer
+import com.trazo.engine.BrushTipLibrary
 import com.trazo.ui.components.StudioSectionHeader
 import com.trazo.ui.components.StudioSlimSlider
 import com.trazo.ui.components.StudioToolIconButton
@@ -381,13 +384,15 @@ private fun StudioBrushCard(
 fun BrushStrokePreviewStrip(
     brush: BrushConfig,
     strokeColorArgb: Int,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showResponseSamples: Boolean = false
 ) {
     AndroidView(
         factory = { ctx -> BrushPreviewStripView(ctx) },
         update = { view ->
             view.brush = brush
             view.strokeColor = strokeColorArgb
+            view.showResponseSamples = showResponseSamples
             view.invalidate()
         },
         modifier = modifier
@@ -397,6 +402,7 @@ fun BrushStrokePreviewStrip(
 private class BrushPreviewStripView(context: Context) : View(context) {
     var brush: BrushConfig? = null
     var strokeColor: Int = Color.WHITE
+    var showResponseSamples: Boolean = false
     private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(24, 255, 255, 255)
         strokeWidth = 1.5f
@@ -412,31 +418,66 @@ private class BrushPreviewStripView(context: Context) : View(context) {
         // Subtle horizontal drafting baseline behind stroke preview
         canvas.drawLine(w * 0.05f, h * 0.5f, w * 0.95f, h * 0.5f, guidePaint)
 
-        val padX = w * 0.07f
-        val count = 44
+        val previewBrush = b.copy(
+            baseSizePx = b.baseSizePx.coerceIn(5f, if (showResponseSamples) 16f else 22f),
+            isEraser = false
+        )
+        if (!showResponseSamples) {
+            drawSampleStroke(canvas, previewBrush, w, h * 0.5f, h * 0.25f, pressureMode = 1, speed = 1f)
+            return
+        }
+        drawSampleStroke(canvas, previewBrush, w, h * 0.22f, h * 0.08f, pressureMode = 0, speed = 1f)
+        drawSampleStroke(canvas, previewBrush, w, h * 0.5f, h * 0.08f, pressureMode = 2, speed = 1f)
+        drawSampleStroke(canvas, previewBrush, w, h * 0.78f, h * 0.08f, pressureMode = 1, speed = 4f)
+    }
+
+    private fun drawSampleStroke(
+        canvas: Canvas,
+        previewBrush: BrushConfig,
+        width: Float,
+        centerY: Float,
+        amplitude: Float,
+        pressureMode: Int,
+        speed: Float
+    ) {
+        val padX = width * 0.07f
+        val count = 36
         val pts = ArrayList<StrokePoint>(count)
         for (i in 0 until count) {
             val t = i / (count - 1f)
-            val x = padX + (w - padX * 2f) * t
-            val y = h * 0.5f + sin(t * 2f * PI).toFloat() * (h * 0.25f)
-            val pressure = (0.16f + 0.84f * sin(t * PI).toFloat()).coerceIn(0.14f, 1f)
-            val tilt = 0.2f + 0.5f * t
-            pts.add(StrokePoint(x = x, y = y, pressure = pressure, tilt = tilt, orientation = 0.3f))
+            val x = padX + (width - padX * 2f) * t
+            val y = centerY + sin(t * 2f * PI).toFloat() * amplitude
+            val pressure = when (pressureMode) {
+                0 -> 0.18f
+                2 -> 0.92f
+                else -> (0.16f + 0.84f * sin(t * PI).toFloat()).coerceIn(0.14f, 1f)
+            }
+            val tilt = 0.15f + if (pressureMode == 2) 0.9f * t else 0.25f * t
+            pts.add(
+                StrokePoint(
+                    x = x,
+                    y = y,
+                    pressure = pressure,
+                    tilt = tilt,
+                    orientation = 0.4f + t,
+                    timeNs = (i * (8_000_000L / speed.toLong().coerceAtLeast(1L)))
+                )
+            )
         }
-
-        val previewBrush = b.copy(
-            baseSizePx = b.baseSizePx.coerceIn(5f, 22f),
-            isEraser = false
+        BrushStrokeRenderer.renderStroke(
+            canvas,
+            DrawingStroke(
+                id = "preview_${previewBrush.id}_$pressureMode",
+                layerId = "preview",
+                brush = previewBrush,
+                colorArgb = strokeColor,
+                isEraser = false,
+                points = pts,
+                rendererVersion = BrushStrokeRenderer.RENDERER_VERSION,
+                textureSeed = previewBrush.id.hashCode().let { if (it == 0) 1 else it }
+            ),
+            scale = 1f
         )
-        val stroke = DrawingStroke(
-            id = "preview_${b.id}",
-            layerId = "preview",
-            brush = previewBrush,
-            colorArgb = strokeColor,
-            isEraser = false,
-            points = pts
-        )
-        BrushStrokeRenderer.renderStroke(canvas, stroke, scale = 1f)
     }
 }
 
@@ -611,6 +652,16 @@ private fun BrushEditorScreen(
         }
 
         val controlsContent: @Composable () -> Unit = {
+            BrushStrokePreviewStrip(
+                brush = draft,
+                strokeColorArgb = Color.parseColor("#F5F5F7"),
+                showResponseSamples = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(92.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(ComposeColor(0xFF101115))
+            )
             // Name & Category
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedTextField(
@@ -752,11 +803,112 @@ private fun BrushEditorScreen(
                     onValueChange = { draft = draft.copy(taper = it) }
                 )
                 StudioSlimSlider(
+                    label = "Flujo",
+                    valueText = "${(draft.flow * 100).toInt()}%",
+                    value = draft.flow,
+                    valueRange = 0.05f..1f,
+                    onValueChange = { draft = draft.copy(flow = it) }
+                )
+                ResponseCurvePicker(
+                    label = "Curva de presión",
+                    value = draft.pressureCurve,
+                    onValueChange = { draft = draft.copy(pressureCurve = it) }
+                )
+                ResponseCurvePicker(
+                    label = "Curva de grosor",
+                    value = draft.sizeCurve,
+                    onValueChange = { draft = draft.copy(sizeCurve = it) }
+                )
+                ResponseCurvePicker(
+                    label = "Curva de opacidad",
+                    value = draft.opacityCurve,
+                    onValueChange = { draft = draft.copy(opacityCurve = it) }
+                )
+                ResponseCurvePicker(
+                    label = "Curva de flujo",
+                    value = draft.flowCurve,
+                    onValueChange = { draft = draft.copy(flowCurve = it) }
+                )
+                StudioSlimSlider(
+                    label = "Estabilización del gesto",
+                    valueText = "${(draft.stabilization * 100).toInt()}%",
+                    value = draft.stabilization,
+                    valueRange = 0f..1f,
+                    onValueChange = { draft = draft.copy(stabilization = it) }
+                )
+                StudioSlimSlider(
+                    label = "Velocidad → grosor",
+                    valueText = "${(draft.velocitySize * 100).toInt()}%",
+                    value = draft.velocitySize,
+                    valueRange = 0f..1f,
+                    accentColor = StylusTeal,
+                    onValueChange = { draft = draft.copy(velocitySize = it) }
+                )
+                StudioSlimSlider(
+                    label = "Velocidad → opacidad",
+                    valueText = "${(draft.velocityOpacity * 100).toInt()}%",
+                    value = draft.velocityOpacity,
+                    valueRange = 0f..1f,
+                    accentColor = StylusTeal,
+                    onValueChange = { draft = draft.copy(velocityOpacity = it) }
+                )
+                StudioSlimSlider(
+                    label = "Velocidad → flujo",
+                    valueText = "${(draft.velocityFlow * 100).toInt()}%",
+                    value = draft.velocityFlow,
+                    valueRange = 0f..1f,
+                    accentColor = StylusTeal,
+                    onValueChange = { draft = draft.copy(velocityFlow = it) }
+                )
+                StudioSlimSlider(
+                    label = "Velocidad → separación",
+                    valueText = "${(draft.velocitySpacing * 100).toInt()}%",
+                    value = draft.velocitySpacing,
+                    valueRange = 0f..1f,
+                    accentColor = StylusTeal,
+                    onValueChange = { draft = draft.copy(velocitySpacing = it) }
+                )
+                StudioSlimSlider(
+                    label = "Rotación aleatoria",
+                    valueText = "${(draft.rotationJitter * 100).toInt()}%",
+                    value = draft.rotationJitter,
+                    valueRange = 0f..1f,
+                    onValueChange = { draft = draft.copy(rotationJitter = it) }
+                )
+                StudioSlimSlider(
+                    label = "Mezcla húmeda",
+                    valueText = "${(draft.wetMix * 100).toInt()}%",
+                    value = draft.wetMix,
+                    valueRange = 0f..1f,
+                    onValueChange = { draft = draft.copy(wetMix = it) }
+                )
+                StudioSlimSlider(
                     label = "Ángulo de bisel",
                     valueText = "${draft.nibAngleDeg.toInt()}°",
                     value = draft.nibAngleDeg,
                     valueRange = 0f..180f,
                     onValueChange = { draft = draft.copy(nibAngleDeg = it) }
+                )
+                BrushImagePicker(
+                    label = "Punta",
+                    value = draft.tipImageId,
+                    options = listOf(
+                        "" to "Ninguna",
+                        BrushTipLibrary.TIP_ROUND to "Redonda",
+                        BrushTipLibrary.TIP_CHISEL to "Bisel",
+                        BrushTipLibrary.TIP_BRISTLE to "Cerdas"
+                    ),
+                    onValueChange = { draft = draft.copy(tipImageId = it) }
+                )
+                BrushImagePicker(
+                    label = "Grano",
+                    value = draft.grainImageId,
+                    options = listOf(
+                        "" to "Ninguno",
+                        BrushTipLibrary.GRAIN_PAPER to "Papel",
+                        BrushTipLibrary.GRAIN_CHARCOAL to "Carbón"
+                    ),
+                    onValueChange = { draft = draft.copy(grainImageId = it) }
                 )
             }
 
@@ -903,16 +1055,25 @@ private class BrushTestPadView(context: Context) : View(context) {
                 onTelemetryChange?.invoke(pressure, isStylus)
                 activeId = UUID.randomUUID().toString()
                 activePts.clear()
-                activePts.add(StrokePoint(event.x, event.y, pressure, tilt, orient))
+                activePts.add(StrokePoint(event.x, event.y, pressure, tilt, orient, timeNs = event.eventTime * 1_000_000L))
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {
                 onTelemetryChange?.invoke(pressure, isStylus)
                 for (h in 0 until event.historySize) {
                     val hp = if (isStylus) event.getHistoricalPressure(0, h).coerceIn(0.05f, 1f) else 0.72f
-                    activePts.add(StrokePoint(event.getHistoricalX(0, h), event.getHistoricalY(0, h), hp, tilt, orient))
+                    activePts.add(
+                        StrokePoint(
+                            event.getHistoricalX(0, h),
+                            event.getHistoricalY(0, h),
+                            hp,
+                            tilt,
+                            orient,
+                            timeNs = event.getHistoricalEventTime(h) * 1_000_000L
+                        )
+                    )
                 }
-                activePts.add(StrokePoint(event.x, event.y, pressure, tilt, orient))
+                activePts.add(StrokePoint(event.x, event.y, pressure, tilt, orient, timeNs = event.eventTime * 1_000_000L))
                 invalidate()
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -925,7 +1086,9 @@ private class BrushTestPadView(context: Context) : View(context) {
                             brush = b.copy(isEraser = false),
                             colorArgb = Color.parseColor("#F5F5F7"),
                             isEraser = false,
-                            points = ArrayList(activePts)
+                            points = ArrayList(activePts),
+                            rendererVersion = BrushStrokeRenderer.RENDERER_VERSION,
+                            textureSeed = BrushStrokeRenderer.seedFromId(activeId)
                         )
                     )
                     if (strokes.size > 16) strokes.removeAt(0)
@@ -965,10 +1128,86 @@ private class BrushTestPadView(context: Context) : View(context) {
                     brush = b.copy(isEraser = false),
                     colorArgb = Color.parseColor("#F5F5F7"),
                     isEraser = false,
-                    points = activePts
+                    points = activePts,
+                    rendererVersion = BrushStrokeRenderer.RENDERER_VERSION,
+                    textureSeed = BrushStrokeRenderer.seedFromId(activeId.ifBlank { "pad" })
                 ),
                 scale = 1f
             )
         }
     }
+}
+
+@Composable
+private fun ResponseCurvePicker(
+    label: String,
+    value: ResponseCurve,
+    onValueChange: (ResponseCurve) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = InkMuted)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .padding(top = 6.dp)
+                .horizontalScroll(rememberScrollState())
+        ) {
+            ResponseCurve.entries.forEach { curve ->
+                val selected = curve == value
+                Surface(
+                    color = if (selected) StudioAccent else ComposeColor.White.copy(alpha = 0.06f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.clickable { onValueChange(curve) }
+                ) {
+                    Text(
+                        text = curve.labelEs(),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        color = if (selected) ComposeColor.White else InkPrimary,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrushImagePicker(
+    label: String,
+    value: String,
+    options: List<Pair<String, String>>,
+    onValueChange: (String) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = InkMuted)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .padding(top = 6.dp)
+                .horizontalScroll(rememberScrollState())
+        ) {
+            options.forEach { (id, title) ->
+                val selected = id == value
+                Surface(
+                    color = if (selected) StudioAccent else ComposeColor.White.copy(alpha = 0.06f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.clickable { onValueChange(id) }
+                ) {
+                    Text(
+                        text = title,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        color = if (selected) ComposeColor.White else InkPrimary,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun ResponseCurve.labelEs(): String = when (this) {
+    ResponseCurve.LEGACY -> "Clásica"
+    ResponseCurve.LINEAR -> "Lineal"
+    ResponseCurve.SOFT -> "Suave"
+    ResponseCurve.FIRM -> "Firme"
 }

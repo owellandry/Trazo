@@ -3,6 +3,7 @@ package com.trazo
 import android.app.Application
 import com.trazo.data.db.TrazoDatabase
 import com.trazo.data.storage.ArtworkRepository
+import com.trazo.engine.PressureCalibration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,6 +17,7 @@ class TrazoApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        PressureCalibration.load(this)
         val appContext = applicationContext
         warmupScope.launch {
             val database = TrazoDatabase.getInstance(appContext)

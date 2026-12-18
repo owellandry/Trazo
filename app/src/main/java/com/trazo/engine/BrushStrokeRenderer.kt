@@ -69,7 +69,34 @@ class StrokeRenderCursor {
  * stepping so strokes never break into separate circles ("circulitos") at any pressure,
  * taper, opacity, or speed.
  */
+private class StrokeRenderContext(
+    val version: Int,
+    val seed: Int,
+    val destination: Bitmap?,
+    val destinationScale: Float
+)
+
+data class FillRenderInputs(
+    val reference: Bitmap,
+    val lineCoverage: Bitmap
+) {
+    fun recycle() {
+        if (!reference.isRecycled) reference.recycle()
+        if (lineCoverage !== reference && !lineCoverage.isRecycled) lineCoverage.recycle()
+    }
+}
+
 object BrushStrokeRenderer {
+    const val RENDERER_VERSION = 4
+
+    fun seedFromId(id: String): Int {
+        val raw = id.hashCode()
+        return if (raw == 0) 1 else raw
+    }
+
+    private val renderContext = ThreadLocal<StrokeRenderContext>()
+    private val dynamicsLocal = ThreadLocal<BrushDynamics>()
+    private val rasterPaintUnfilteredLocal = ThreadLocal<Paint>()
 
     private val clearXfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
     private val dstOutXfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
@@ -159,7 +186,8 @@ object BrushStrokeRenderer {
         maxStrokes: Int = project.strokes.size,
         lastStrokePointFraction: Float = 1f,
         forceTransparentBackground: Boolean = false,
-        maxVisibleRasterLayers: Int = project.layers.size
+        maxVisibleRasterLayers: Int = project.layers.size,
+        destination: Bitmap? = null
     ) {
         targetCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
 
@@ -214,7 +242,7 @@ object BrushStrokeRenderer {
                         val srcRect = Rect(0, 0, bmp.width, bmp.height)
                         val transform = layer.rasterTransform
                         if (transform == null) {
-                            targetCanvas.drawBitmap(bmp, srcRect, fullCanvasRect, rasterPaint())
+                            targetCanvas.drawBitmap(bmp, srcRect, fullCanvasRect, rasterPaintFor(bmp, fullCanvasRect))
                         } else {
                             val nativeW = transform.widthPx.takeIf { it > 0 } ?: bmp.width
                             val nativeH = transform.heightPx.takeIf { it > 0 } ?: bmp.height
@@ -233,7 +261,7 @@ object BrushStrokeRenderer {
                                         layerRect.centerY()
                                     )
                                 }
-                                targetCanvas.drawBitmap(bmp, srcRect, layerRect, rasterPaint())
+                                targetCanvas.drawBitmap(bmp, srcRect, layerRect, rasterPaintFor(bmp, layerRect))
                             } finally {
                                 targetCanvas.restoreToCount(rotateSave)
                             }
@@ -246,7 +274,9 @@ object BrushStrokeRenderer {
                             canvas = targetCanvas,
                             stroke = stroke,
                             scale = scale,
-                            pointFraction = fraction
+                            pointFraction = fraction,
+                            destination = destination,
+                            destinationScale = scale
                         )
                     }
                 }
@@ -259,18 +289,100 @@ object BrushStrokeRenderer {
     /**
      * Renders a single stroke (or partial stroke for live drawing / timelapse) onto [canvas].
      */
+    fun renderFillInputs(
+        project: CanvasProjectData,
+        mode: FillReferenceMode,
+        activeLayerId: String,
+        targetLayerId: String
+    ): FillRenderInputs {
+        val selected = BucketFillEngine.selectReferenceLayers(
+            layers = project.layers,
+            mode = mode,
+            activeLayerId = activeLayerId,
+            targetLayerId = targetLayerId
+        )
+        val selectedIds = selected.mapTo(HashSet()) { it.id }
+        val reference = createDocumentBitmap(project.widthPx, project.heightPx)
+        renderProject(
+            targetCanvas = Canvas(reference),
+            project = project.copy(
+                layers = selected,
+                strokes = project.strokes.filter { it.layerId in selectedIds }
+            ),
+            scale = 1f,
+            destination = reference
+        )
+        val lineLayers = selected
+            .filter { it.sourceType != "bucket_fill" }
+            .map { it.copy(opacity = 1f) }
+        val lineIds = lineLayers.mapTo(HashSet()) { it.id }
+        val coverage = createDocumentBitmap(project.widthPx, project.heightPx)
+        renderProject(
+            targetCanvas = Canvas(coverage),
+            project = project.copy(
+                backgroundColorArgb = 0,
+                layers = lineLayers,
+                strokes = project.strokes.filter { stroke ->
+                    stroke.layerId in lineIds && !stroke.isEraser && !stroke.brush.isEraser
+                }
+            ),
+            scale = 1f,
+            forceTransparentBackground = true,
+            destination = coverage
+        )
+        return FillRenderInputs(reference, coverage)
+    }
+
     fun renderStroke(
         canvas: Canvas,
         stroke: DrawingStroke,
         scale: Float = 1f,
         pointFraction: Float = 1f,
-        cursor: StrokeRenderCursor? = null
+        cursor: StrokeRenderCursor? = null,
+        destination: Bitmap? = null,
+        destinationScale: Float = scale
+    ) {
+        val previousContext = renderContext.get()
+        val previousDynamics = dynamicsLocal.get()
+        renderContext.set(
+            StrokeRenderContext(
+                version = stroke.rendererVersion,
+                seed = stroke.textureSeed,
+                destination = destination,
+                destinationScale = destinationScale
+            )
+        )
+        dynamicsLocal.set(BrushDynamics.NEUTRAL)
+        try {
+            renderStrokeBody(canvas, stroke, scale, pointFraction, cursor, destination, destinationScale)
+        } finally {
+            if (previousContext == null) renderContext.remove() else renderContext.set(previousContext)
+            if (previousDynamics == null) dynamicsLocal.remove() else dynamicsLocal.set(previousDynamics)
+        }
+    }
+
+    private fun renderStrokeBody(
+        canvas: Canvas,
+        stroke: DrawingStroke,
+        scale: Float,
+        pointFraction: Float,
+        cursor: StrokeRenderCursor?,
+        destination: Bitmap?,
+        destinationScale: Float
     ) {
         if (scale != 1f) {
             val saveCount = canvas.save()
             canvas.scale(scale, scale)
             try {
-                renderStroke(canvas, stroke, scale = 1f, pointFraction = pointFraction, cursor = cursor)
+                renderStrokeBody(
+                    canvas = canvas,
+                    stroke = stroke,
+                    scale = 1f,
+                    pointFraction = pointFraction,
+                    cursor = cursor,
+                    destination = destination,
+                    destinationScale = destinationScale
+                )
             } finally {
                 canvas.restoreToCount(saveCount)
             }
@@ -293,7 +405,8 @@ object BrushStrokeRenderer {
         val baseR = (brush.baseSizePx * 0.5f * scale).coerceAtLeast(0.6f)
         val firstPoint = rawPoints.first()
         val coordinateSeed = 31 * (firstPoint.x * 4f).roundToInt() + (firstPoint.y * 4f).roundToInt()
-        val strokeSeed = 31 * coordinateSeed + stroke.timestampMs.hashCode()
+        val storedSeed = renderContext.get()?.seed ?: 0
+        val strokeSeed = if (storedSeed != 0) storedSeed else 31 * coordinateSeed + stroke.timestampMs.hashCode()
 
         // Fast, razor-continuous tapered capsule ribbon for hard/medium ROUND pens & erasers
         if ((isEraser || (brush.nibShape == BrushNibShape.ROUND && brush.hardness >= 0.70f)) &&
@@ -340,9 +453,15 @@ object BrushStrokeRenderer {
         val effectiveBrushOpacity: Float
         if (isolateAlphaLayer) {
             val avgPressure = computeAveragePressure(pts)
-            val opFromP = (1f - brush.pressureOpacitySensitivity) +
-                brush.pressureOpacitySensitivity * (0.15f + 0.85f * avgPressure)
-            val layerAlpha = (brush.opacity * opFromP).coerceIn(0.02f, 1.0f)
+            val layerVersion = renderContext.get()?.version ?: 0
+            val opFromP = BrushResponse.opacityFactor(
+                pressure = avgPressure,
+                sensitivity = brush.pressureOpacitySensitivity,
+                curve = brush.opacityCurve,
+                rendererVersion = layerVersion
+            )
+            val layerFlow = if (layerVersion >= 4) brush.flow.coerceIn(0.05f, 1f) else 1f
+            val layerAlpha = (brush.opacity * opFromP * layerFlow).coerceIn(0.02f, 1.0f)
             val bounds = computeStrokeBounds(pts, scale, pad = baseR * 2.4f + 8f)
             val lp = obtainLayerAlphaPaint((layerAlpha * 255f).toInt().coerceIn(2, 255))
             savedLayerCount = canvas.saveLayer(bounds, lp)
@@ -396,14 +515,20 @@ object BrushStrokeRenderer {
         val g = Color.green(colorArgb)
         val b = Color.blue(colorArgb)
 
+        val rendererVersion = renderContext.get()?.version ?: 0
         val avgPressure = if (cursor != null && brush.pressureOpacitySensitivity <= 0.001f) {
             1f
         } else {
             computeAveragePressure(pts)
         }
-        val opFromP = (1f - brush.pressureOpacitySensitivity) +
-            brush.pressureOpacitySensitivity * (0.15f + 0.85f * avgPressure)
-        val strokeOpacity = (brush.opacity * opFromP).coerceIn(0.02f, 1.0f)
+        val opFromP = BrushResponse.opacityFactor(
+            pressure = avgPressure,
+            sensitivity = brush.pressureOpacitySensitivity,
+            curve = brush.opacityCurve,
+            rendererVersion = rendererVersion
+        )
+        val flow = if (rendererVersion >= 4) brush.flow.coerceIn(0.05f, 1f) else 1f
+        val strokeOpacity = (brush.opacity * opFromP * flow).coerceIn(0.02f, 1.0f)
         val strokeAlpha = (strokeOpacity * 255f).toInt().coerceIn(2, 255)
         // A uniform translucent layer shifts the ink against the checkerboard
         // (for example #353333 reads as #333232). Opaque brushes keep their exact color.
@@ -498,6 +623,7 @@ object BrushStrokeRenderer {
                     val interpPressure = p0.pressure + (p1.pressure - p0.pressure) * t
                     val interpTilt = p0.tilt + (p1.tilt - p0.tilt) * t
                     val globalProgress = (i + t) / totalSegments.toFloat()
+                    noteDynamics(p0, p1, brush)
                     val sr = computeStampRadius(
                         baseR = baseR,
                         brush = brush,
@@ -589,6 +715,7 @@ object BrushStrokeRenderer {
                     val pressure = p0.pressure + (p1.pressure - p0.pressure) * t
                     val tilt = p0.tilt + (p1.tilt - p0.tilt) * t
                     val progress = (index + t) / max(1, totalSegments).toFloat()
+                    noteDynamics(p0, p1, brush)
                     val radius = computeStampRadius(baseR, brush, pressure, tilt, computeTaper(progress, brush.taper))
                     drawTaperedCapsule(canvas, path, paint, previousX, previousY, previousRadius, x, y, radius)
                     previousX = x
@@ -730,8 +857,15 @@ object BrushStrokeRenderer {
             val segDist = hypot(x1 - x0, y1 - y0)
             if (segDist < 0.01f) continue
 
+            noteDynamics(p0, p1, brush)
             val travelAngle = atan2(y1 - y0, x1 - x0)
-            val baseAngle = travelAngle + nibAngleRad
+            val version = renderContext.get()?.version ?: 0
+            val jitter = if (version >= 4 && brush.rotationJitter > 0.01f) {
+                BrushTipLibrary.rotationRadians(strokeSeed + i * 17) * brush.rotationJitter
+            } else {
+                0f
+            }
+            val baseAngle = travelAngle + nibAngleRad + jitter
             val perpX = -sin(baseAngle)
             val perpY = cos(baseAngle)
 
@@ -886,19 +1020,30 @@ object BrushStrokeRenderer {
                 val interpOrient = p0.orientation + (p1.orientation - p0.orientation) * t
                 val globalProgress = (i + t) / totalSegments.toFloat()
                 val taperFactor = computeTaper(globalProgress, brush.taper)
+                noteDynamics(p0, p1, brush)
 
                 val currentRadius = computeStampRadius(baseR, brush, interpPressure, interpTilt, taperFactor)
 
-                // Compute radius-adaptive step so tapered tips & light strokes NEVER separate into circles
-                val adaptiveStep = computeAdaptiveStepPx(brush, currentRadius, maxConfiguredStepPx)
-
                 // Normalize airbrush/soft flow slightly when adaptive stepping is denser than nominal
+                val spacingScale = dynamicsLocal.get()?.spacingScale ?: 1f
+                val adaptiveStep = computeAdaptiveStepPx(brush, currentRadius, maxConfiguredStepPx) * spacingScale
+                val rendererVersion = renderContext.get()?.version ?: 0
+                val responseFlow = if (rendererVersion >= 4) {
+                    val curveScale = if (brush.flowCurve == com.trazo.data.model.ResponseCurve.LEGACY) {
+                        1f
+                    } else {
+                        BrushResponse.mapUnit(interpPressure, brush.flowCurve)
+                    }
+                    brush.flow.coerceIn(0.05f, 1f) * (dynamicsLocal.get()?.flowScale ?: 1f) * curveScale
+                } else {
+                    1f
+                }
                 val flowScale = if (brush.nibShape == BrushNibShape.AIRBRUSH_SOFT ||
                     (brush.nibShape == BrushNibShape.ROUND && brush.hardness < 0.70f)
                 ) {
-                    (adaptiveStep / max(0.65f, currentRadius * 0.34f)).coerceIn(0.24f, 1.0f)
+                    (adaptiveStep / max(0.65f, currentRadius * 0.34f)).coerceIn(0.24f, 1.0f) * responseFlow
                 } else {
-                    1f
+                    responseFlow
                 }
 
                 // Draw continuous graphite pencil core line so pencil feels organic and never dotted
@@ -972,7 +1117,21 @@ object BrushStrokeRenderer {
             BrushNibShape.BRISTLE -> {
                 min(maxConfiguredStepPx, max(0.7f, currentRadius * 0.25f))
             }
+            BrushNibShape.SMUDGE -> {
+                min(maxConfiguredStepPx, max(0.65f, currentRadius * 0.14f))
+            }
         }
+    }
+
+    private fun noteDynamics(from: StrokePoint, to: StrokePoint, brush: BrushConfig) {
+        dynamicsLocal.set(
+            BrushResponse.dynamics(
+                from = from,
+                to = to,
+                brush = brush,
+                rendererVersion = renderContext.get()?.version ?: 0
+            )
+        )
     }
 
     private fun computeStampRadius(
@@ -982,19 +1141,30 @@ object BrushStrokeRenderer {
         tilt: Float,
         taperFactor: Float
     ): Float {
-        val pNorm = pressure.coerceIn(0.05f, 1.0f)
-        val sizeFromPressure = (1f - brush.pressureSizeSensitivity) +
-            brush.pressureSizeSensitivity * (0.22f + 0.88f * pNorm)
+        val version = renderContext.get()?.version ?: 0
+        val sizeFromPressure = BrushResponse.sizeFactor(
+            pressure = pressure,
+            sensitivity = brush.pressureSizeSensitivity,
+            curve = brush.sizeCurve,
+            rendererVersion = version
+        )
         val tiltNorm = (tilt / (PI.toFloat() * 0.5f)).coerceIn(0f, 1f)
         val tiltExpansion = 1f + (tiltNorm * brush.tiltSensitivity * 1.15f)
-        return (baseR * sizeFromPressure * taperFactor * tiltExpansion).coerceAtLeast(0.5f)
+        val velocity = if (version >= 4) dynamicsLocal.get()?.sizeScale ?: 1f else 1f
+        return (baseR * sizeFromPressure * taperFactor * tiltExpansion * velocity).coerceAtLeast(0.5f)
     }
 
     private fun computeStampAlpha(brush: BrushConfig, pressure: Float): Int {
-        val pNorm = pressure.coerceIn(0.05f, 1.0f)
-        val opFromPressure = (1f - brush.pressureOpacitySensitivity) +
-            brush.pressureOpacitySensitivity * (0.15f + 0.85f * pNorm)
-        val finalOpacity = (brush.opacity * opFromPressure).coerceIn(0.02f, 1.0f)
+        val version = renderContext.get()?.version ?: 0
+        val opFromPressure = BrushResponse.opacityFactor(
+            pressure = pressure,
+            sensitivity = brush.pressureOpacitySensitivity,
+            curve = brush.opacityCurve,
+            rendererVersion = version
+        )
+        val velocity = if (version >= 4) dynamicsLocal.get()?.opacityScale ?: 1f else 1f
+        // Flow is applied once, by the ribbon alpha or by the stamp flowScale.
+        val finalOpacity = (brush.opacity * opFromPressure * velocity).coerceIn(0.02f, 1.0f)
         return (finalOpacity * 255f).toInt().coerceIn(2, 255)
     }
 
@@ -1058,24 +1228,35 @@ object BrushStrokeRenderer {
         effectiveOpacity: Float,
         flowScale: Float
     ) {
-        val pNorm = pressure.coerceIn(0.05f, 1.0f)
+        val version = renderContext.get()?.version ?: 0
         val radius = computeStampRadius(baseRadius, brush, pressure, tilt, taperFactor)
-
         val opFromPressure = if (overrideOpaqueFill) {
             1f
         } else {
-            (1f - brush.pressureOpacitySensitivity) + brush.pressureOpacitySensitivity * (0.15f + 0.85f * pNorm)
+            BrushResponse.opacityFactor(
+                pressure = pressure,
+                sensitivity = brush.pressureOpacitySensitivity,
+                curve = brush.opacityCurve,
+                rendererVersion = version
+            )
         }
-        val finalOpacity = if (overrideOpaqueFill) 1f else (effectiveOpacity * opFromPressure).coerceIn(0.02f, 1.0f)
+        val velocityOpacity = if (version >= 4 && !overrideOpaqueFill) dynamicsLocal.get()?.opacityScale ?: 1f else 1f
+        val finalOpacity = if (overrideOpaqueFill) {
+            1f
+        } else {
+            (effectiveOpacity * opFromPressure * velocityOpacity).coerceIn(0.02f, 1.0f)
+        }
+        val paintColor = pickupColor(brush, colorArgb, cx, cy)
+        if (!isEraser && brush.nibShape == BrushNibShape.SMUDGE && Color.alpha(paintColor) == 0) return
 
         // Deterministic scatter offset
         val scatterOffset = if (brush.scatter > 0.01f) radius * brush.scatter * 1.4f else 0f
         val drawX = cx + (hashFloat(stampSeed) * 2f - 1f) * scatterOffset
         val drawY = cy + (hashFloat(stampSeed * 31 + 17) * 2f - 1f) * scatterOffset
 
-        val r = Color.red(colorArgb)
-        val g = Color.green(colorArgb)
-        val b = Color.blue(colorArgb)
+        val r = Color.red(paintColor)
+        val g = Color.green(paintColor)
+        val b = Color.blue(paintColor)
         val baseAlpha = (finalOpacity * 255f).toInt().coerceIn(2, 255)
         paint.alpha = 255
 
@@ -1095,7 +1276,14 @@ object BrushStrokeRenderer {
                 } else {
                     paint.shader = null
                     paint.color = Color.argb(baseAlpha, r, g, b)
-                    canvas.drawCircle(drawX, drawY, radius, paint)
+                    val tip = if (version >= 4) BrushTipLibrary.bitmapFor(brush.tipImageId) else null
+                    if (tip != null) {
+                        drawTintedStamp(canvas, tip, drawX, drawY, radius, r, g, b, baseAlpha)
+                    } else {
+                        drawOrientedNib(canvas, paint, brush, drawX, drawY, radius, tilt, orientation, stampSeed, version) {
+                            canvas.drawCircle(0f, 0f, radius, paint)
+                        }
+                    }
                 }
             }
 
@@ -1164,6 +1352,37 @@ object BrushStrokeRenderer {
                     canvas.drawCircle(drawX + cos(ang) * radial, drawY + sin(ang) * radial, pSize, paint)
                 }
             }
+
+            BrushNibShape.SMUDGE -> {
+                val flowAlpha = (baseAlpha * 0.55f * flowScale).toInt().coerceIn(1, 255)
+                drawTintedStamp(
+                    canvas = canvas,
+                    stamp = softStamp,
+                    cx = drawX,
+                    cy = drawY,
+                    radius = max(1.5f, radius * 1.15f),
+                    r = r,
+                    g = g,
+                    b = b,
+                    alpha = flowAlpha
+                )
+            }
+        }
+        if (version >= RENDERER_VERSION && brush.grainImageId.isNotBlank() && brush.nibShape != BrushNibShape.SMUDGE) {
+            val grain = BrushTipLibrary.bitmapFor(brush.grainImageId)
+            if (grain != null) {
+                drawTintedStamp(
+                    canvas = canvas,
+                    stamp = grain,
+                    cx = drawX,
+                    cy = drawY,
+                    radius = radius,
+                    r = r,
+                    g = g,
+                    b = b,
+                    alpha = (baseAlpha * 0.4f).toInt().coerceIn(2, 255)
+                )
+            }
         }
     }
 
@@ -1177,9 +1396,78 @@ object BrushStrokeRenderer {
         val h = max(1, (project.heightPx * scale).toInt())
 
         val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        bitmap.density = Bitmap.DENSITY_NONE
         val canvas = Canvas(bitmap)
-        renderProject(canvas, project, scale)
+        renderProject(canvas, project, scale, destination = bitmap)
         return bitmap
+    }
+
+    private fun createDocumentBitmap(width: Int, height: Int): Bitmap {
+        return Bitmap.createBitmap(width.coerceAtLeast(1), height.coerceAtLeast(1), Bitmap.Config.ARGB_8888).also {
+            it.density = Bitmap.DENSITY_NONE
+        }
+    }
+
+    private fun pickupColor(brush: BrushConfig, colorArgb: Int, x: Float, y: Float): Int {
+        val context = renderContext.get() ?: return colorArgb
+        if (context.version < RENDERER_VERSION) return colorArgb
+        val destination = context.destination
+        if (destination == null || destination.isRecycled) return colorArgb
+        val px = DocumentCoordinates.toPixel(x, context.destinationScale, destination.width)
+        val py = DocumentCoordinates.toPixel(y, context.destinationScale, destination.height)
+        val under = destination.getPixel(px, py)
+        if (brush.nibShape == BrushNibShape.SMUDGE) {
+            return if ((under ushr 24) == 0) Color.TRANSPARENT else under
+        }
+        if (brush.wetMix > 0.01f) return BrushResponse.mixWet(colorArgb, under, brush.wetMix)
+        return colorArgb
+    }
+
+    private fun drawOrientedNib(
+        canvas: Canvas,
+        paint: Paint,
+        brush: BrushConfig,
+        x: Float,
+        y: Float,
+        radius: Float,
+        tilt: Float,
+        orientation: Float,
+        stampSeed: Int,
+        version: Int,
+        draw: () -> Unit
+    ) {
+        if (version < RENDERER_VERSION || (brush.tiltSensitivity <= 0.01f && brush.rotationJitter <= 0.01f)) {
+            canvas.drawCircle(x, y, radius, paint)
+            return
+        }
+        val tiltNorm = (tilt / (PI.toFloat() * 0.5f)).coerceIn(0f, 1f)
+        val stretch = 1f + tiltNorm * brush.tiltSensitivity * 0.45f
+        val jitter = if (brush.rotationJitter > 0.01f) {
+            BrushTipLibrary.rotationRadians(stampSeed) * brush.rotationJitter
+        } else {
+            0f
+        }
+        canvas.save()
+        canvas.translate(x, y)
+        canvas.rotate(Math.toDegrees((orientation + jitter).toDouble()).toFloat())
+        canvas.scale(stretch, 1f)
+        try {
+            draw()
+        } finally {
+            canvas.restore()
+        }
+    }
+
+    private fun rasterPaintFor(source: Bitmap, destination: RectF): Paint {
+        val oneToOne = abs(source.width - destination.width()) < 1.5f &&
+            abs(source.height - destination.height()) < 1.5f
+        return if (oneToOne) rasterPaintUnfiltered() else rasterPaint()
+    }
+
+    private fun rasterPaintUnfiltered(): Paint {
+        return rasterPaintUnfilteredLocal.get() ?: Paint(Paint.ANTI_ALIAS_FLAG).also {
+            rasterPaintUnfilteredLocal.set(it)
+        }
     }
 
     private fun rasterPaint(): Paint {

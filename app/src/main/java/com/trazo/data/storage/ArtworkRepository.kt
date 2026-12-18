@@ -45,6 +45,14 @@ class ArtworkRepository(
                 if (config.id in existingIds) null else BrushEntity.fromBrushConfig(config, sortOrder = idx)
             }
         if (missingPresets.isNotEmpty()) brushDao.upsertBrushes(missingPresets)
+        val presetsById = BuiltInBrushes.defaults.associateBy { it.id }
+        val refreshed = brushDao.getBuiltInBrushes().mapNotNull { entity ->
+            val preset = presetsById[entity.id] ?: return@mapNotNull null
+            val stored = entity.toBrushConfig()
+            if (!stored.hasUntouchedResponse() || preset.hasUntouchedResponse()) return@mapNotNull null
+            BrushEntity.fromBrushConfig(stored.withResponseFrom(preset), sortOrder = entity.sortOrder)
+        }
+        if (refreshed.isNotEmpty()) brushDao.upsertBrushes(refreshed)
     }
 
     suspend fun saveBrush(brush: BrushConfig) = withContext(Dispatchers.IO) {

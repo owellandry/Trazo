@@ -36,6 +36,9 @@ interface BrushDao {
     @Query("SELECT id FROM brushes WHERE isBuiltIn = 1")
     suspend fun getBuiltInBrushIds(): List<String>
 
+    @Query("SELECT * FROM brushes WHERE isBuiltIn = 1")
+    suspend fun getBuiltInBrushes(): List<BrushEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertBrush(brush: BrushEntity)
 

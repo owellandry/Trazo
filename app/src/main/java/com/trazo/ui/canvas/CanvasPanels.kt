@@ -594,6 +594,8 @@ fun FloatingLayersPopover(
     onDeleteLayer: (String) -> Unit,
     onBackgroundChange: (Int) -> Unit,
     onDismiss: () -> Unit,
+    fillReferenceMode: com.trazo.engine.FillReferenceMode = com.trazo.engine.FillReferenceMode.VISIBLE_LAYERS,
+    onFillReferenceMode: (com.trazo.engine.FillReferenceMode) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     StudioGlassPanel(
@@ -648,6 +650,30 @@ fun FloatingLayersPopover(
             }
 
             HorizontalDivider(color = StudioBorderSubtle)
+
+            Text("Referencia del relleno", style = MaterialTheme.typography.labelSmall, color = InkMuted)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                listOf(
+                    com.trazo.engine.FillReferenceMode.VISIBLE_LAYERS to "Visibles",
+                    com.trazo.engine.FillReferenceMode.CURRENT_LAYER to "Actual",
+                    com.trazo.engine.FillReferenceMode.DESTINATION_LAYER to "Destino"
+                ).forEach { (mode, label) ->
+                    val selected = mode == fillReferenceMode
+                    Surface(
+                        onClick = { onFillReferenceMode(mode) },
+                        color = if (selected) StudioAccentSoft else Color(0xFF1A1B20),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (selected) StudioAccent else Color.White.copy(alpha = 0.08f))
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) Color.White else InkSecondary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
 
             layers.reversed().forEach { layer ->
                 val isSelected = layer.id == activeLayerId

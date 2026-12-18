@@ -158,7 +158,8 @@ fun CanvasScreen(
     onOpenBrushStudio: () -> Unit,
     onOpenTimelapse: () -> Unit,
     onOpenExport: () -> Unit,
-    onBucketFillRequested: (android.graphics.Bitmap, Float, Float, Float, Int) -> Unit,
+    onBucketFillRequested: (Float, Float, Int) -> Unit,
+    onFillReferenceMode: (com.trazo.engine.FillReferenceMode) -> Unit,
     onRefreshMemory: () -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
@@ -830,7 +831,9 @@ fun CanvasScreen(
                                 onOpacityChange = onLayerOpacityChange,
                                 onDeleteLayer = onDeleteLayer,
                                 onBackgroundChange = onBackgroundChange,
-                                onDismiss = { activePopover = ActiveCanvasPopover.NONE }
+                                onDismiss = { activePopover = ActiveCanvasPopover.NONE },
+                                fillReferenceMode = state.fillReferenceMode,
+                                onFillReferenceMode = onFillReferenceMode
                             )
 
                             ActiveCanvasPopover.NONE -> Unit
@@ -1031,6 +1034,8 @@ fun CanvasScreen(
                                     onDeleteLayer = onDeleteLayer,
                                     onBackgroundChange = onBackgroundChange,
                                     onDismiss = { tabletDockVisible = false },
+                                    fillReferenceMode = state.fillReferenceMode,
+                                    onFillReferenceMode = onFillReferenceMode,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }

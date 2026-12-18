@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -71,6 +72,22 @@ fun CanvasGesturesDialog(
                     subtitle = "Oculta o muestra todas las barras para dibujar sin distracciones",
                     checked = settings.fourFingerTapFullscreen,
                     onCheckedChange = { onSettingsChange(settings.copy(fourFingerTapFullscreen = it)) }
+                )
+                Text("Calibración de presión", style = MaterialTheme.typography.titleSmall, color = InkPrimary)
+                Text(
+                    "Gamma ${(settings.pressureGamma * 100).toInt() / 100f} · ganancia ${(settings.pressureGain * 100).toInt() / 100f}. 1 y 1 dejan el S-Pen igual.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = InkMuted
+                )
+                Slider(
+                    value = settings.pressureGamma,
+                    onValueChange = { onSettingsChange(settings.copy(pressureGamma = it)) },
+                    valueRange = 0.35f..2.5f
+                )
+                Slider(
+                    value = settings.pressureGain,
+                    onValueChange = { onSettingsChange(settings.copy(pressureGain = it)) },
+                    valueRange = 0.4f..1.8f
                 )
                 GestureToggleRow(
                     title = "Mantener pulsado · Cuentagotas",

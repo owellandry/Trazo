@@ -3,6 +3,7 @@ package com.trazo.data.storage
 import android.util.AtomicFile
 import com.trazo.data.model.BrushConfig
 import com.trazo.data.model.BrushNibShape
+import com.trazo.data.model.ResponseCurve
 import com.trazo.data.model.CanvasProjectData
 import com.trazo.data.model.DrawingLayer
 import com.trazo.data.model.DrawingStroke
@@ -29,7 +30,7 @@ import kotlin.math.roundToInt
  */
 object CompactStrokeStorage {
     private const val MAGIC = 0x54525A31 // "TRZ1"
-    private const val FORMAT_VERSION = 3
+    private const val FORMAT_VERSION = 4
 
     fun saveProject(file: File, project: CanvasProjectData): Long {
         file.parentFile?.mkdirs()
@@ -112,6 +113,20 @@ object CompactStrokeStorage {
                 out.writeByte((brush.taper.coerceIn(0f, 1f) * 255f).roundToInt())
                 out.writeShort(brush.nibAngleDeg.roundToInt().coerceIn(0, 360))
                 out.writeBoolean(brush.isEraser)
+                out.writeByte((brush.flow.coerceIn(0f, 1f) * 255f).roundToInt())
+                out.writeByte(brush.pressureCurve.ordinal)
+                out.writeByte(brush.sizeCurve.ordinal)
+                out.writeByte(brush.opacityCurve.ordinal)
+                out.writeByte(brush.flowCurve.ordinal)
+                out.writeByte((brush.velocitySize.coerceIn(0f, 1f) * 255f).roundToInt())
+                out.writeByte((brush.velocityOpacity.coerceIn(0f, 1f) * 255f).roundToInt())
+                out.writeByte((brush.velocityFlow.coerceIn(0f, 1f) * 255f).roundToInt())
+                out.writeByte((brush.velocitySpacing.coerceIn(0f, 1f) * 255f).roundToInt())
+                out.writeByte((brush.stabilization.coerceIn(0f, 1f) * 255f).roundToInt())
+                out.writeByte((brush.rotationJitter.coerceIn(0f, 1f) * 255f).roundToInt())
+                out.writeByte((brush.wetMix.coerceIn(0f, 1f) * 255f).roundToInt())
+                out.writeUTF(brush.tipImageId.take(256))
+                out.writeUTF(brush.grainImageId.take(256))
             }
 
             // Strokes with quantized compact point streams
@@ -123,6 +138,8 @@ object CompactStrokeStorage {
                 out.writeInt(stroke.colorArgb)
                 out.writeBoolean(stroke.isEraser)
                 out.writeLong(stroke.timestampMs)
+                out.writeShort(stroke.rendererVersion.coerceIn(0, 65535))
+                out.writeInt(stroke.textureSeed)
 
                 out.writeInt(stroke.points.size)
                 // Store coordinates quantized to 1/4 pixel (0.25 px precision) for tight compression
@@ -147,6 +164,7 @@ object CompactStrokeStorage {
                     out.writeByte(pByte)
                     out.writeByte(tByte)
                     out.writeByte(oByte)
+                    out.writeLong(pt.timeNs)
                 }
             }
 
@@ -273,6 +291,51 @@ object CompactStrokeStorage {
                 val taper = input.readUnsignedByte() / 255f
                 val angle = input.readUnsignedShort().toFloat()
                 val isEraser = input.readBoolean()
+                val flow: Float
+                val pressureCurve: ResponseCurve
+                val sizeCurve: ResponseCurve
+                val opacityCurve: ResponseCurve
+                val flowCurve: ResponseCurve
+                val velocitySize: Float
+                val velocityOpacity: Float
+                val velocityFlow: Float
+                val velocitySpacing: Float
+                val stabilization: Float
+                val rotationJitter: Float
+                val wetMix: Float
+                val tipImageId: String
+                val grainImageId: String
+                if (version >= 4) {
+                    flow = input.readUnsignedByte() / 255f
+                    pressureCurve = curveAt(input.readUnsignedByte())
+                    sizeCurve = curveAt(input.readUnsignedByte())
+                    opacityCurve = curveAt(input.readUnsignedByte())
+                    flowCurve = curveAt(input.readUnsignedByte())
+                    velocitySize = input.readUnsignedByte() / 255f
+                    velocityOpacity = input.readUnsignedByte() / 255f
+                    velocityFlow = input.readUnsignedByte() / 255f
+                    velocitySpacing = input.readUnsignedByte() / 255f
+                    stabilization = input.readUnsignedByte() / 255f
+                    rotationJitter = input.readUnsignedByte() / 255f
+                    wetMix = input.readUnsignedByte() / 255f
+                    tipImageId = input.readUTF()
+                    grainImageId = input.readUTF()
+                } else {
+                    flow = 1f
+                    pressureCurve = ResponseCurve.LEGACY
+                    sizeCurve = ResponseCurve.LEGACY
+                    opacityCurve = ResponseCurve.LEGACY
+                    flowCurve = ResponseCurve.LEGACY
+                    velocitySize = 0f
+                    velocityOpacity = 0f
+                    velocityFlow = 0f
+                    velocitySpacing = 0f
+                    stabilization = 0f
+                    rotationJitter = 0f
+                    wetMix = 0f
+                    tipImageId = ""
+                    grainImageId = ""
+                }
                 brushPalette.add(
                     BrushConfig(
                         id = id,
@@ -291,7 +354,21 @@ object CompactStrokeStorage {
                         taper = taper,
                         nibAngleDeg = angle,
                         isEraser = isEraser,
-                        isBuiltIn = false
+                        isBuiltIn = false,
+                        flow = flow,
+                        pressureCurve = pressureCurve,
+                        sizeCurve = sizeCurve,
+                        opacityCurve = opacityCurve,
+                        flowCurve = flowCurve,
+                        velocitySize = velocitySize,
+                        velocityOpacity = velocityOpacity,
+                        velocityFlow = velocityFlow,
+                        velocitySpacing = velocitySpacing,
+                        stabilization = stabilization,
+                        rotationJitter = rotationJitter,
+                        wetMix = wetMix,
+                        tipImageId = tipImageId,
+                        grainImageId = grainImageId
                     )
                 )
             }
@@ -304,6 +381,8 @@ object CompactStrokeStorage {
                 val colorArgb = input.readInt()
                 val isEraser = input.readBoolean()
                 val timestamp = input.readLong()
+                val rendererVersion = if (version >= 4) input.readUnsignedShort() else 0
+                val textureSeed = if (version >= 4) input.readInt() else 0
 
                 val ptCount = input.readInt()
                 val pts = ArrayList<StrokePoint>(ptCount)
@@ -315,13 +394,15 @@ object CompactStrokeStorage {
                     val pressure = input.readUnsignedByte() / 255f
                     val tilt = (input.readUnsignedByte() / 255f) * (PI / 2.0).toFloat()
                     val orient = ((input.readUnsignedByte() / 255f) * (2f * PI.toFloat())) - PI.toFloat()
+                    val timeNs = if (version >= 4) input.readLong() else 0L
                     pts.add(
                         StrokePoint(
                             x = qx / 4f,
                             y = qy / 4f,
                             pressure = pressure,
                             tilt = tilt,
-                            orientation = orient
+                            orientation = orient,
+                            timeNs = timeNs
                         )
                     )
                 }
@@ -334,7 +415,9 @@ object CompactStrokeStorage {
                         colorArgb = colorArgb,
                         isEraser = isEraser,
                         points = pts,
-                        timestampMs = timestamp
+                        timestampMs = timestamp,
+                        rendererVersion = rendererVersion,
+                        textureSeed = textureSeed
                     )
                 )
             }
@@ -351,6 +434,11 @@ object CompactStrokeStorage {
             )
         }
 }
+
+    private fun curveAt(ordinal: Int): ResponseCurve {
+        val values = ResponseCurve.entries
+        return values.getOrElse(ordinal) { ResponseCurve.LEGACY }
+    }
 
     private fun writeStringMap(out: DataOutputStream, values: Map<String, String>) {
         val entries = values.entries.take(1024)
@@ -381,7 +469,21 @@ object CompactStrokeStorage {
         val scatterQ: Int,
         val taperQ: Int,
         val angleQ: Int,
-        val eraser: Boolean
+        val eraser: Boolean,
+        val flowQ: Int,
+        val pressureCurve: ResponseCurve,
+        val sizeCurve: ResponseCurve,
+        val opacityCurve: ResponseCurve,
+        val flowCurve: ResponseCurve,
+        val velocitySizeQ: Int,
+        val velocityOpacityQ: Int,
+        val velocityFlowQ: Int,
+        val velocitySpacingQ: Int,
+        val stabilizationQ: Int,
+        val rotationQ: Int,
+        val wetMixQ: Int,
+        val tipImageId: String,
+        val grainImageId: String
     ) {
         companion object {
             fun from(b: BrushConfig) = BrushKey(
@@ -397,7 +499,21 @@ object CompactStrokeStorage {
                 scatterQ = (b.scatter * 255f).roundToInt(),
                 taperQ = (b.taper * 255f).roundToInt(),
                 angleQ = b.nibAngleDeg.roundToInt(),
-                eraser = b.isEraser
+                eraser = b.isEraser,
+                flowQ = (b.flow * 255f).roundToInt(),
+                pressureCurve = b.pressureCurve,
+                sizeCurve = b.sizeCurve,
+                opacityCurve = b.opacityCurve,
+                flowCurve = b.flowCurve,
+                velocitySizeQ = (b.velocitySize * 255f).roundToInt(),
+                velocityOpacityQ = (b.velocityOpacity * 255f).roundToInt(),
+                velocityFlowQ = (b.velocityFlow * 255f).roundToInt(),
+                velocitySpacingQ = (b.velocitySpacing * 255f).roundToInt(),
+                stabilizationQ = (b.stabilization * 255f).roundToInt(),
+                rotationQ = (b.rotationJitter * 255f).roundToInt(),
+                wetMixQ = (b.wetMix * 255f).roundToInt(),
+                tipImageId = b.tipImageId,
+                grainImageId = b.grainImageId
             )
         }
     }

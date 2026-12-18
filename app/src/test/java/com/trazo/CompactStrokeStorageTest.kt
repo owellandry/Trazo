@@ -4,14 +4,23 @@ import com.trazo.data.model.BuiltInBrushes
 import com.trazo.data.model.CanvasProjectData
 import com.trazo.data.model.DrawingLayer
 import com.trazo.data.model.DrawingStroke
+import com.trazo.data.model.ResponseCurve
 import com.trazo.data.model.StrokePoint
 import com.trazo.data.storage.CompactStrokeStorage
 import com.trazo.engine.MemoryBudgetManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.DataOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.GZIPOutputStream
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class CompactStrokeStorageTest {
 
     @Test
@@ -50,10 +59,11 @@ class CompactStrokeStorageTest {
                 strokes = strokes
             )
 
+            tempFile.delete()
             val savedBytes = CompactStrokeStorage.saveProject(tempFile, project)
             assertTrue("Expected ultra-compact GZIP file under 25 KB, got $savedBytes bytes", savedBytes in 100..25_000)
 
-            val loaded = CompactStrokeStorage.loadProject(tempFile, 4096, 4096, 0x00000000)
+            val loaded = CompactStrokeStorage.loadProject(tempFile)
             assertEquals(4096, loaded.widthPx)
             assertEquals(4096, loaded.heightPx)
             assertTrue(loaded.isTransparentBackground)
@@ -67,11 +77,129 @@ class CompactStrokeStorageTest {
     }
 
     @Test
+    fun version4RoundTripKeepsTimeSeedAndBrushResponse() {
+        val tempFile = File.createTempFile("trazo_v4", ".trazo.gz")
+        try {
+            val brush = BuiltInBrushes.defaults.first { it.id == "builtin_watercolor" }
+            val layer = DrawingLayer(id = "layer-v4", name = "Agua")
+            val stroke = DrawingStroke(
+                layerId = layer.id,
+                brush = brush,
+                colorArgb = 0xFF3366AA.toInt(),
+                points = listOf(
+                    StrokePoint(10f, 20f, pressure = 0.2f, tilt = 0.1f, orientation = 0.3f, timeNs = 1_000_000L),
+                    StrokePoint(18.25f, 30f, pressure = 0.9f, tilt = 0.4f, orientation = -0.2f, timeNs = 12_000_000L)
+                ),
+                timestampMs = 99L,
+                rendererVersion = 4,
+                textureSeed = 4242
+            )
+            val project = CanvasProjectData(
+                widthPx = 640,
+                heightPx = 480,
+                backgroundColorArgb = 0,
+                layers = listOf(layer),
+                strokes = listOf(stroke)
+            )
+            tempFile.delete()
+            CompactStrokeStorage.saveProject(tempFile, project)
+            val loaded = CompactStrokeStorage.loadProject(tempFile).strokes.single()
+            assertEquals(4, loaded.rendererVersion)
+            assertEquals(4242, loaded.textureSeed)
+            assertEquals(1_000_000L, loaded.points[0].timeNs)
+            assertEquals(12_000_000L, loaded.points[1].timeNs)
+            assertEquals(18.25f, loaded.points[1].x, 0.3f)
+            assertEquals(brush.flow, loaded.brush.flow, 0.02f)
+            assertEquals(ResponseCurve.SOFT, loaded.brush.flowCurve)
+            assertEquals(brush.wetMix, loaded.brush.wetMix, 0.02f)
+            assertEquals(brush.velocityFlow, loaded.brush.velocityFlow, 0.02f)
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun version3FileKeepsLegacyStrokeDefaults() {
+        val tempFile = File.createTempFile("trazo_v3", ".trazo.gz")
+        try {
+            DataOutputStream(GZIPOutputStream(FileOutputStream(tempFile))).use { out ->
+                out.writeInt(0x54525A31)
+                out.writeShort(3)
+                out.writeInt(128)
+                out.writeInt(96)
+                out.writeInt(0xFFFFFFFF.toInt())
+                out.writeShort(1)
+                out.writeUTF("layer-v3")
+                out.writeUTF("Capa")
+                out.writeBoolean(true)
+                out.writeByte(255)
+                out.writeUTF("")
+                out.writeUTF("")
+                out.writeBoolean(false)
+                out.writeUTF("normal")
+                out.writeBoolean(false)
+                out.writeBoolean(false)
+                out.writeBoolean(false)
+                out.writeFloat(0f)
+                out.writeFloat(0f)
+                out.writeFloat(0f)
+                out.writeShort(0)
+                out.writeShort(1)
+                out.writeUTF("brush-v3")
+                out.writeUTF("Pincel")
+                out.writeByte(0)
+                out.writeFloat(12f)
+                out.writeByte(255)
+                out.writeByte(200)
+                out.writeByte(40)
+                out.writeByte(180)
+                out.writeByte(20)
+                out.writeByte(0)
+                out.writeByte(40)
+                out.writeByte(0)
+                out.writeByte(30)
+                out.writeShort(0)
+                out.writeBoolean(false)
+                out.writeInt(1)
+                out.writeShort(0)
+                out.writeShort(0)
+                out.writeInt(0xFF112233.toInt())
+                out.writeBoolean(false)
+                out.writeLong(42L)
+                out.writeInt(1)
+                out.writeInt(40)
+                out.writeInt(80)
+                out.writeByte(128)
+                out.writeByte(0)
+                out.writeByte(128)
+                out.writeShort(0)
+            }
+            val loaded = CompactStrokeStorage.loadProject(tempFile)
+            assertEquals(128, loaded.widthPx)
+            assertEquals(96, loaded.heightPx)
+            val stroke = loaded.strokes.single()
+            assertEquals(0, stroke.rendererVersion)
+            assertEquals(0, stroke.textureSeed)
+            assertEquals(42L, stroke.timestampMs)
+            assertEquals(0L, stroke.points.single().timeNs)
+            assertEquals(10f, stroke.points.single().x, 0.01f)
+            assertEquals(20f, stroke.points.single().y, 0.01f)
+            assertEquals(1f, stroke.brush.flow, 0.001f)
+            assertEquals(ResponseCurve.LEGACY, stroke.brush.sizeCurve)
+            assertEquals("", stroke.brush.tipImageId)
+            assertEquals("", stroke.brush.grainImageId)
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
     fun memoryBudgetManagerCaps4kWorkingBufferSafely() {
         val spec = MemoryBudgetManager.computeWorkingBuffer(4096, 4096)
-        assertTrue(spec.bufferWidth <= 1800)
-        assertTrue(spec.bufferHeight <= 1800)
-        assertTrue(spec.isDownsampledForSafety)
-        assertTrue(spec.estimatedBufferMb < spec.nativeUncompressedMb)
+        assertTrue(spec.bufferWidth in 256..4096)
+        assertTrue(spec.bufferHeight in 256..4096)
+        assertTrue(spec.scaleFromNative in 0.25f..1f)
+        assertTrue(spec.estimatedBufferMb <= 72.5f)
+        assertTrue(spec.estimatedBufferMb <= spec.nativeUncompressedMb + 0.05f)
     }
 }

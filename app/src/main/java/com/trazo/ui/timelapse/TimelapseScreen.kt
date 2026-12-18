@@ -195,6 +195,7 @@ fun TimelapseScreen(
             val w = max(1, (proj.widthPx * scale).toInt())
             val h = max(1, (proj.heightPx * scale).toInt())
             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            bmp.density = Bitmap.DENSITY_NONE
             val canvas = Canvas(bmp)
 
             if (isLayerRevealMode) {
@@ -205,7 +206,8 @@ fun TimelapseScreen(
                     scale = scale,
                     maxStrokes = 0,
                     forceTransparentBackground = forceTransparent,
-                    maxVisibleRasterLayers = visibleLayers
+                    maxVisibleRasterLayers = visibleLayers,
+                    destination = bmp
                 )
             } else {
                 val fullCount = ceil(cursor.toDouble()).toInt().coerceIn(0, proj.strokes.size)
@@ -219,7 +221,8 @@ fun TimelapseScreen(
                     scale = scale,
                     maxStrokes = fullCount,
                     lastStrokePointFraction = frac,
-                    forceTransparentBackground = forceTransparent
+                    forceTransparentBackground = forceTransparent,
+                    destination = bmp
                 )
             }
             bmp

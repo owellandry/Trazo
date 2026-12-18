@@ -7,41 +7,52 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import com.trazo.data.model.DrawingLayer
 import com.trazo.data.model.DrawingStroke
 import java.io.File
+import java.util.ArrayDeque
 import java.util.BitSet
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 /**
- * Creates a transparent raster layer for a contiguous region in the rendered document.
- * Original alpha is retained while detecting boundaries so white strokes on a transparent
- * canvas cannot become indistinguishable from the white matte used to display transparency.
+ * Which pixels the flood fill is allowed to see.
+ * The line coverage used to tuck the mask under the stroke is always taken from the
+ * original line, before it is composited on the paper color.
+ */
+enum class FillReferenceMode {
+    VISIBLE_LAYERS,
+    CURRENT_LAYER,
+    DESTINATION_LAYER
+}
+
+/**
+ * Flood-fills a document-resolution reference and paints a separate coverage mask.
+ * The flooded region and the antialiased contour band stay apart: recoloring an existing
+ * fill rewrites RGB and keeps the alpha that was already stored.
  */
 object BucketFillEngine {
-    private const val COLOR_TOLERANCE = 66
-    private const val ALPHA_TOLERANCE = 24
+    const val COLOR_TOLERANCE = 66
+    const val ALPHA_TOLERANCE = 24
     private const val FILL_EDGE_OVERLAP_PIXELS = 2
     private const val CONTOUR_ALPHA = 8
-    private const val FILL_WORK_EDGE = 2048
+    private const val OPAQUE_CORE = 250
     private const val MAX_STACK_ENTRIES = 4_000_000
     private const val STROKE_COVERAGE_PERCENT = 90
+    private const val RECOLOR_COVERAGE_PERCENT = 50
 
-    /** Flooded pixels plus the source color, used to recolor vector ink under a filled area. */
     class FillResult(
-        val mask: Bitmap,
-        internal val region: BitSet,
-        internal val width: Int,
-        internal val height: Int,
-        private val pixelScale: Float,
-        val seedArgb: Int,
-        val tapWasOpaque: Boolean
+        val region: BitSet,
+        val coverage: BitSet,
+        val width: Int,
+        val height: Int,
+        private val pixelsPerDocumentPixel: Float,
+        val seedArgb: Int
     ) {
         fun contains(canvasX: Float, canvasY: Float): Boolean {
-            val cx = (canvasX * pixelScale).roundToInt()
-            val cy = (canvasY * pixelScale).roundToInt()
+            val cx = DocumentCoordinates.toPixel(canvasX, pixelsPerDocumentPixel, width)
+            val cy = DocumentCoordinates.toPixel(canvasY, pixelsPerDocumentPixel, height)
             for (dy in -1..1) {
                 val y = cy + dy
                 if (y !in 0 until height) continue
@@ -54,13 +65,47 @@ object BucketFillEngine {
         }
     }
 
-    /** Finds same-color strokes almost entirely covered by an already opaque flooded component. */
+    fun selectReferenceLayers(
+        layers: List<DrawingLayer>,
+        mode: FillReferenceMode,
+        activeLayerId: String,
+        targetLayerId: String
+    ): List<DrawingLayer> {
+        return when (mode) {
+            FillReferenceMode.VISIBLE_LAYERS -> layers.filter { it.isVisible }
+            FillReferenceMode.CURRENT_LAYER -> layers.filter { layer ->
+                layer.isVisible && (layer.id == activeLayerId || layer.sourceMetadata["targetLayerId"] == activeLayerId)
+            }
+            FillReferenceMode.DESTINATION_LAYER -> layers.filter { layer ->
+                layer.isVisible && (layer.id == targetLayerId || layer.sourceMetadata["targetLayerId"] == targetLayerId)
+            }
+        }
+    }
+
+    /**
+     * Puts the fill layer directly under the drawing layer it belongs to.
+     * An existing fill layer keeps its place in the stack.
+     */
+    fun placeFillLayer(
+        layers: List<DrawingLayer>,
+        targetLayerId: String,
+        fillLayer: DrawingLayer,
+        existingFillId: String?
+    ): List<DrawingLayer> {
+        if (existingFillId != null) {
+            return layers.map { layer -> if (layer.id == existingFillId) fillLayer else layer }
+        }
+        val targetIndex = layers.indexOfFirst { it.id == targetLayerId }
+        if (targetIndex < 0) return layers + fillLayer
+        return layers.toMutableList().apply { add(targetIndex, fillLayer) }
+    }
+
     fun findStrokesInRegion(
         strokes: List<DrawingStroke>,
         eligibleLayerIds: Set<String>,
         fill: FillResult
     ): Set<String> {
-        if (!fill.tapWasOpaque) return emptySet()
+        if ((fill.seedArgb ushr 24) <= ALPHA_TOLERANCE) return emptySet()
         val ids = HashSet<String>()
         for (stroke in strokes) {
             if (stroke.layerId !in eligibleLayerIds || stroke.isEraser || stroke.brush.isEraser ||
@@ -82,15 +127,20 @@ object BucketFillEngine {
         referenceScale: Float,
         canvasX: Float,
         canvasY: Float,
-        fillColorArgb: Int
-    ): Bitmap? = createFill(reference, referenceScale, canvasX, canvasY, fillColorArgb)?.mask
+        fillColorArgb: Int,
+        lineCoverage: Bitmap? = null
+    ): Bitmap? {
+        val fill = createFill(reference, referenceScale, canvasX, canvasY, fillColorArgb, lineCoverage) ?: return null
+        return bitmapFromCoverage(fill.coverage, fill.width, fill.height, fillColorArgb)
+    }
 
     fun createFill(
         reference: Bitmap,
         referenceScale: Float,
         canvasX: Float,
         canvasY: Float,
-        fillColorArgb: Int
+        fillColorArgb: Int,
+        lineCoverage: Bitmap? = null
     ): FillResult? {
         if (Color.alpha(fillColorArgb) == 0 ||
             reference.isRecycled || reference.width <= 0 || reference.height <= 0 ||
@@ -99,157 +149,232 @@ object BucketFillEngine {
 
         val width = reference.width
         val height = reference.height
-        // Only shrink very large buffers. Filtering is off so the edge is not blurred
-        // and then painted solid on the next fill.
-        val longest = max(width, height)
-        val workScale = if (longest > FILL_WORK_EDGE) FILL_WORK_EDGE.toFloat() / longest else 1f
-        val work = if (workScale < 0.999f) {
-            Bitmap.createScaledBitmap(
-                reference,
-                max(1, (width * workScale).roundToInt()),
-                max(1, (height * workScale).roundToInt()),
-                false
-            )
-        } else {
-            null
-        }
-        val source = work ?: reference
-        return try {
-            fillSource(
-                source,
-                canvasX,
-                canvasY,
-                referenceScale * workScale,
-                fillColorArgb
-            )
-        } finally {
-            if (work != null && !work.isRecycled) work.recycle()
-        }
-    }
-
-    private fun fillSource(
-        source: Bitmap,
-        canvasX: Float,
-        canvasY: Float,
-        pixelScale: Float,
-        fillColorArgb: Int
-    ): FillResult? {
-        val width = source.width
-        val height = source.height
         val pixelCount = width.toLong() * height.toLong()
         if (pixelCount > Int.MAX_VALUE) throw IllegalArgumentException("El lienzo es demasiado grande para rellenarlo")
         val pixels = IntArray(pixelCount.toInt())
-        source.getPixels(pixels, 0, width, 0, 0, width, height)
+        reference.getPixels(pixels, 0, width, 0, 0, width, height)
 
-        val rawX = (canvasX * pixelScale).roundToInt().coerceIn(0, width - 1)
-        val rawY = (canvasY * pixelScale).roundToInt().coerceIn(0, height - 1)
-        val tapWasOpaque = (pixels[rawY * width + rawX] ushr 24) > ALPHA_TOLERANCE
+        val rawX = DocumentCoordinates.toPixel(canvasX, referenceScale, width)
+        val rawY = DocumentCoordinates.toPixel(canvasY, referenceScale, height)
         val snapped = snapToOpaquePixel(pixels, width, height, rawX, rawY)
         val startX = snapped.first
         val startY = snapped.second
         val seed = pixels[startY * width + startX]
-        val visited = floodRegion(pixels, width, height, startX, startY, seed)
-        if (visited.isEmpty) return null
-        // Always prepare new coverage beneath the edge. Whether the tap was opaque describes
-        // the seed pixel; it does not tell us whether antialiased edge pixels stayed translucent
-        // after being composited over opaque paint. Recoloring an existing fill uses `visited`
-        // separately and preserves that mask's alpha in recolorExistingFillMask.
-        val expanded = expandFillMask(visited, pixels, width, height, FILL_EDGE_OVERLAP_PIXELS, seed)
+        val region = floodRegion(pixels, width, height, startX, startY, seed)
+        if (region.isEmpty) return null
 
-        for (index in pixels.indices) {
-            pixels[index] = if (expanded.get(index)) fillColorArgb else Color.TRANSPARENT
+        val linePixels = lineCoveragePixels(lineCoverage, width, height)
+        val band = if (linePixels != null) {
+            antialiasedContourBand(region, linePixels, width, height, FILL_EDGE_OVERLAP_PIXELS)
+        } else {
+            BitSet()
         }
-
-        val mask = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { mask ->
-            mask.density = Bitmap.DENSITY_NONE
-            mask.setPixels(pixels, 0, width, 0, 0, width, height)
-        }
-        return FillResult(mask, visited, width, height, pixelScale, seed, tapWasOpaque)
+        val coverage = region.clone() as BitSet
+        coverage.or(band)
+        return FillResult(region, coverage, width, height, referenceScale, seed)
     }
 
     /**
-     * Recolors pixels already present in a bucket-fill layer, preserving every alpha value
-     * and the layer's exact footprint. This keeps repeated fills visually idempotent.
+     * Recolor keeps every alpha value already in the mask. A new region paints [FillResult.coverage],
+     * which is the flooded area plus the contour band taken from the line coverage.
      */
-    fun recolorExistingFillMask(
+    fun composeFillBitmap(
         existingPath: String?,
         fill: FillResult,
         fillColorArgb: Int
-    ): Bitmap? {
-        if (existingPath.isNullOrBlank() || !fill.tapWasOpaque) return null
-        val decoded = BitmapFactory.decodeFile(
-            File(existingPath).absolutePath,
-            BitmapFactory.Options().apply { inMutable = true }
-        ) ?: return null
-
-        val working = if (decoded.width == fill.width && decoded.height == fill.height) {
-            decoded
-        } else {
-            try {
-                Bitmap.createScaledBitmap(decoded, fill.width, fill.height, true).also {
-                    it.density = Bitmap.DENSITY_NONE
+    ): Bitmap {
+        val existing = loadExisting(existingPath, fill.width, fill.height)
+        return try {
+            if (existing != null && shouldRecolor(existing, fill.region)) {
+                recolorPreservingAlpha(existing, fill.region, fill.coverage, fillColorArgb)
+            } else {
+                val added = bitmapFromCoverage(fill.coverage, fill.width, fill.height, fillColorArgb)
+                try {
+                    mergeFillMasks(existing, added)
+                } finally {
+                    if (!added.isRecycled) added.recycle()
                 }
-            } finally {
-                decoded.recycle()
             }
+        } finally {
+            existing?.takeIf { !it.isRecycled }?.recycle()
         }
-        working.density = Bitmap.DENSITY_NONE
-
-        val pixels = IntArray(fill.width * fill.height)
-        working.getPixels(pixels, 0, fill.width, 0, 0, fill.width, fill.height)
-        val replacementRgb = fillColorArgb and 0x00FFFFFF
-        var matched = false
-        var index = fill.region.nextSetBit(0)
-        while (index >= 0) {
-            val pixel = pixels[index]
-            if ((pixel ushr 24) > 0 && sameRgb(pixel, fill.seedArgb)) {
-                pixels[index] = (pixel and -0x1000000) or replacementRgb
-                matched = true
-            }
-            index = fill.region.nextSetBit(index + 1)
-        }
-        if (!matched) {
-            working.recycle()
-            return null
-        }
-        working.setPixels(pixels, 0, fill.width, 0, 0, fill.width, fill.height)
-        return working
     }
 
     fun mergeFillMasks(existingPath: String?, addedMask: Bitmap): Bitmap {
-        if (!existingPath.isNullOrBlank()) {
-            val existing = BitmapFactory.decodeFile(
-                File(existingPath).absolutePath,
-                BitmapFactory.Options().apply { inMutable = true }
-            )
-            if (existing != null && !existing.isRecycled) {
-                if (existing.width == addedMask.width && existing.height == addedMask.height) {
-                    existing.density = Bitmap.DENSITY_NONE
-                    Canvas(existing).drawBitmap(addedMask, 0f, 0f, null)
-                    return existing
-                }
-                val merged = Bitmap.createBitmap(addedMask.width, addedMask.height, Bitmap.Config.ARGB_8888)
-                merged.density = Bitmap.DENSITY_NONE
-                try {
-                    val canvas = Canvas(merged)
-                    canvas.drawBitmap(
-                        existing,
-                        Rect(0, 0, existing.width, existing.height),
-                        RectF(0f, 0f, addedMask.width.toFloat(), addedMask.height.toFloat()),
-                        Paint(Paint.FILTER_BITMAP_FLAG)
-                    )
-                    canvas.drawBitmap(addedMask, 0f, 0f, null)
-                } finally {
-                    existing.recycle()
-                }
-                return merged
-            }
+        val existing = if (existingPath.isNullOrBlank()) {
+            null
+        } else {
+            loadExisting(existingPath, addedMask.width, addedMask.height)
         }
+        return try {
+            mergeFillMasks(existing, addedMask)
+        } finally {
+            existing?.takeIf { !it.isRecycled }?.recycle()
+        }
+    }
+
+    private fun mergeFillMasks(existing: Bitmap?, addedMask: Bitmap): Bitmap {
         val merged = Bitmap.createBitmap(addedMask.width, addedMask.height, Bitmap.Config.ARGB_8888)
         merged.density = Bitmap.DENSITY_NONE
         val canvas = Canvas(merged)
+        if (existing != null && !existing.isRecycled) {
+            canvas.drawBitmap(
+                existing,
+                Rect(0, 0, existing.width, existing.height),
+                RectF(0f, 0f, addedMask.width.toFloat(), addedMask.height.toFloat()),
+                null
+            )
+        }
         canvas.drawBitmap(addedMask, 0f, 0f, null)
         return merged
+    }
+
+    private fun shouldRecolor(existing: Bitmap, region: BitSet): Boolean {
+        val width = existing.width
+        val pixels = IntArray(width * existing.height)
+        existing.getPixels(pixels, 0, width, 0, 0, width, existing.height)
+        var counted = 0
+        var filled = 0
+        var index = region.nextSetBit(0)
+        val limit = pixels.size
+        while (index >= 0 && index < limit) {
+            counted++
+            if ((pixels[index] ushr 24) > 0) filled++
+            index = region.nextSetBit(index + 1)
+        }
+        return counted > 0 && filled * 100 >= counted * RECOLOR_COVERAGE_PERCENT
+    }
+
+    private fun recolorPreservingAlpha(
+        existing: Bitmap,
+        region: BitSet,
+        coverage: BitSet,
+        fillColorArgb: Int
+    ): Bitmap {
+        val width = existing.width
+        val height = existing.height
+        val pixels = IntArray(width * height)
+        existing.getPixels(pixels, 0, width, 0, 0, width, height)
+        val replacementRgb = fillColorArgb and 0x00FFFFFF
+        val fringe = coverage.clone() as BitSet
+        fringe.andNot(region)
+        for (source in listOf(region, fringe)) {
+            var index = source.nextSetBit(0)
+            while (index >= 0 && index < pixels.size) {
+                val pixel = pixels[index]
+                if ((pixel ushr 24) > 0) {
+                    pixels[index] = (pixel and -0x1000000) or replacementRgb
+                }
+                index = source.nextSetBit(index + 1)
+            }
+        }
+        val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        output.density = Bitmap.DENSITY_NONE
+        output.setPixels(pixels, 0, width, 0, 0, width, height)
+        return output
+    }
+
+    private fun loadExisting(path: String?, width: Int, height: Int): Bitmap? {
+        if (path.isNullOrBlank()) return null
+        val decoded = BitmapFactory.decodeFile(
+            File(path).absolutePath,
+            BitmapFactory.Options().apply { inMutable = true }
+        ) ?: return null
+        decoded.density = Bitmap.DENSITY_NONE
+        if (decoded.width == width && decoded.height == height) return decoded
+        return try {
+            Bitmap.createScaledBitmap(decoded, width, height, false).also { scaled ->
+                scaled.density = Bitmap.DENSITY_NONE
+            }
+        } finally {
+            if (!decoded.isRecycled) decoded.recycle()
+        }
+    }
+
+    private fun lineCoveragePixels(lineCoverage: Bitmap?, width: Int, height: Int): IntArray? {
+        if (lineCoverage == null || lineCoverage.isRecycled) return null
+        if (lineCoverage.width != width || lineCoverage.height != height) return null
+        val pixels = IntArray(width * height)
+        lineCoverage.getPixels(pixels, 0, width, 0, 0, width, height)
+        return pixels
+    }
+
+    private fun bitmapFromCoverage(coverage: BitSet, width: Int, height: Int, color: Int): Bitmap {
+        val pixels = IntArray(width * height)
+        val limit = pixels.size
+        var index = coverage.nextSetBit(0)
+        while (index >= 0 && index < limit) {
+            pixels[index] = color
+            index = coverage.nextSetBit(index + 1)
+        }
+        val mask = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        mask.density = Bitmap.DENSITY_NONE
+        mask.setPixels(pixels, 0, width, 0, 0, width, height)
+        return mask
+    }
+
+    /**
+     * Pixels of the original line that touch the flooded region, up to [radius] document pixels.
+     * The walk stops at the opaque core, so the band tucks under the stroke and does not cross it.
+     */
+    private fun antialiasedContourBand(
+        region: BitSet,
+        linePixels: IntArray,
+        width: Int,
+        height: Int,
+        radius: Int
+    ): BitSet {
+        val band = BitSet(width * height)
+        if (radius <= 0) return band
+        val queued = BitSet(width * height)
+        val queue = ArrayDeque<Long>(256)
+
+        fun enqueue(index: Int, distance: Int) {
+            if (index !in linePixels.indices || region.get(index) || queued.get(index)) return
+            if ((linePixels[index] ushr 24) < CONTOUR_ALPHA) return
+            queued.set(index)
+            queue.addLast((distance.toLong() shl 32) or (index.toLong() and 0xFFFFFFFFL))
+        }
+
+        var index = region.nextSetBit(0)
+        val limit = width * height
+        while (index >= 0 && index < limit) {
+            val x = index % width
+            val y = index / width
+            for (dy in -1..1) {
+                val ny = y + dy
+                if (ny !in 0 until height) continue
+                for (dx in -1..1) {
+                    if (dx == 0 && dy == 0) continue
+                    val nx = x + dx
+                    if (nx !in 0 until width) continue
+                    enqueue(ny * width + nx, 1)
+                }
+            }
+            index = region.nextSetBit(index + 1)
+        }
+
+        while (queue.isNotEmpty()) {
+            val packed = queue.removeFirst()
+            val distance = (packed ushr 32).toInt()
+            val current = packed.toInt()
+            band.set(current)
+            val alpha = linePixels[current] ushr 24
+            if (alpha >= OPAQUE_CORE || distance >= radius) continue
+            val x = current % width
+            val y = current / width
+            for (dy in -1..1) {
+                val ny = y + dy
+                if (ny !in 0 until height) continue
+                for (dx in -1..1) {
+                    if (dx == 0 && dy == 0) continue
+                    val nx = x + dx
+                    if (nx !in 0 until width) continue
+                    enqueue(ny * width + nx, distance + 1)
+                }
+            }
+        }
+        return band
     }
 
     private fun floodRegion(
@@ -342,61 +467,6 @@ object BucketFillEngine {
         }
     }
 
-    /**
-     * Extends the mask beneath the antialiased contour. The fill is rendered below the
-     * drawing layer, so this small overlap closes transparent hairline seams without
-     * changing the visible outline.
-     */
-    private fun expandFillMask(
-        region: BitSet,
-        pixels: IntArray,
-        width: Int,
-        height: Int,
-        radius: Int,
-        seedArgb: Int
-    ): BitSet {
-        if (radius <= 0) return region
-        val expanded = region.clone() as BitSet
-        var spanStart = region.nextSetBit(0)
-        while (spanStart >= 0) {
-            val y = spanStart / width
-            val rowStart = y * width
-            val rowEnd = (y + 1) * width
-            val spanEndExclusive = min(region.nextClearBit(spanStart), rowEnd)
-            val left = max(0, spanStart - rowStart - radius)
-            val rightExclusive = min(width, spanEndExclusive - rowStart + radius)
-
-            for (dy in -radius..radius) {
-                val expandedY = y + dy
-                if (expandedY !in 0 until height) continue
-                val start = expandedY * width + left
-                val end = expandedY * width + rightExclusive
-                expanded.set(start, end)
-            }
-            spanStart = region.nextSetBit(spanEndExclusive)
-        }
-
-        // Keep the bleed only under visible contour pixels. This makes the fill cover the
-        // whole antialiased stroke footprint without growing a colored halo into the paper.
-        val added = expanded.clone() as BitSet
-        added.andNot(region)
-        var index = added.nextSetBit(0)
-        while (index >= 0) {
-            if (!isContourPixel(pixels[index], seedArgb)) expanded.clear(index)
-            index = added.nextSetBit(index + 1)
-        }
-        return expanded
-    }
-
-    private fun isContourPixel(pixel: Int, seedArgb: Int): Boolean {
-        val alpha = pixel ushr 24
-        // Keep nonzero antialiased contour pixels even when they became fully opaque after
-        // compositing over a filled background. The edge expansion is spatially limited, and
-        // is rendered below the original linework so its antialias coverage remains visible.
-        if (alpha < CONTOUR_ALPHA) return false
-        return !sameInk(pixel, seedArgb)
-    }
-
     private fun snapToOpaquePixel(
         pixels: IntArray,
         width: Int,
@@ -425,14 +495,5 @@ object BucketFillEngine {
             }
         }
         return bestX to bestY
-    }
-
-    private fun sameInk(pixel: Int, other: Int): Boolean {
-        val alphaGap = abs((pixel ushr 24) - (other ushr 24))
-        if (alphaGap > ALPHA_TOLERANCE) return false
-        val difference = abs((pixel shr 16 and 0xFF) - (other shr 16 and 0xFF)) +
-            abs((pixel shr 8 and 0xFF) - (other shr 8 and 0xFF)) +
-            abs((pixel and 0xFF) - (other and 0xFF))
-        return difference <= COLOR_TOLERANCE
     }
 }

@@ -59,7 +59,8 @@ object PngExporter {
                 project = project,
                 scale = safeScale,
                 maxStrokes = maxStrokes,
-                forceTransparentBackground = transparentBackground
+                forceTransparentBackground = transparentBackground,
+                destination = bitmap
             )
 
             val sanitizedName = title.replace(Regex("[^a-zA-Z0-9_\\- ]"), "").trim().ifBlank { "Trazo" }
@@ -145,7 +146,8 @@ object PngExporter {
                 targetCanvas = canvas,
                 project = project,
                 scale = safeScale,
-                forceTransparentBackground = transparentBackground
+                forceTransparentBackground = transparentBackground,
+                destination = bitmap
             )
 
             val exportsDir = File(context.cacheDir, "exports").apply { mkdirs() }

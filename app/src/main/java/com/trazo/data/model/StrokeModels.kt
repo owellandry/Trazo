@@ -7,7 +7,9 @@ data class StrokePoint(
     val y: Float,
     val pressure: Float = 0.7f,      // 0f .. 1f (from S-Pen or fallback)
     val tilt: Float = 0f,            // 0f .. 1.57f radians
-    val orientation: Float = 0f      // -pi .. pi radians
+    val orientation: Float = 0f,     // -pi .. pi radians
+    /** Monotonic nanoseconds from the motion event. 0 means the sample has no clock (older files). */
+    val timeNs: Long = 0L
 )
 
 /** Transform and source bounds for an imported raster layer. */
@@ -51,7 +53,11 @@ data class DrawingStroke(
     val colorArgb: Int,
     val isEraser: Boolean = brush.isEraser,
     val points: List<StrokePoint>,
-    val timestampMs: Long = System.currentTimeMillis()
+    val timestampMs: Long = System.currentTimeMillis(),
+    /** 0 reproduces the renderer from before format version 4. New strokes store the current version. */
+    val rendererVersion: Int = 0,
+    /** Stable texture seed. 0 falls back to the stroke geometry so older files keep their grain. */
+    val textureSeed: Int = 0
 )
 
 data class CanvasProjectData(

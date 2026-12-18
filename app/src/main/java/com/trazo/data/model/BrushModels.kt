@@ -6,7 +6,16 @@ enum class BrushNibShape(val labelEs: String, val descriptionEs: String) {
     AIRBRUSH_SOFT("Aerógrafo suave", "Degradado radial difuminado de flujo progresivo"),
     TEXTURED_GRAIN("Grano grafito", "Textura orgánica de lápiz y papel"),
     BRISTLE("Cerdas óleo", "Múltiples filamentos con acabado pictórico"),
-    SPRAY_SCATTER("Carboncillo / Spray", "Partículas dispersas de borde rugoso")
+    SPRAY_SCATTER("Carboncillo / Spray", "Partículas dispersas de borde rugoso"),
+    SMUDGE("Difuminado", "Arrastra el color que ya está en la capa")
+}
+
+/** How a 0..1 stylus channel is shaped before size, opacity, or flow. LEGACY matches files from before version 4. */
+enum class ResponseCurve {
+    LEGACY,
+    LINEAR,
+    SOFT,
+    FIRM
 }
 
 data class BrushConfig(
@@ -26,8 +35,55 @@ data class BrushConfig(
     val taper: Float,                   // 0.0f .. 1.0f
     val nibAngleDeg: Float,             // 0f .. 180f
     val isEraser: Boolean = false,
-    val isBuiltIn: Boolean = false
-)
+    val isBuiltIn: Boolean = false,
+    val flow: Float = 1f,
+    val pressureCurve: ResponseCurve = ResponseCurve.LEGACY,
+    val sizeCurve: ResponseCurve = ResponseCurve.LEGACY,
+    val opacityCurve: ResponseCurve = ResponseCurve.LEGACY,
+    val flowCurve: ResponseCurve = ResponseCurve.LEGACY,
+    val velocitySize: Float = 0f,
+    val velocityOpacity: Float = 0f,
+    val velocityFlow: Float = 0f,
+    val velocitySpacing: Float = 0f,
+    val stabilization: Float = 0f,
+    val rotationJitter: Float = 0f,
+    val wetMix: Float = 0f,
+    val tipImageId: String = "",
+    val grainImageId: String = ""
+) {
+    fun hasUntouchedResponse(): Boolean =
+        flow == 1f &&
+            pressureCurve == ResponseCurve.LEGACY &&
+            sizeCurve == ResponseCurve.LEGACY &&
+            opacityCurve == ResponseCurve.LEGACY &&
+            flowCurve == ResponseCurve.LEGACY &&
+            velocitySize == 0f &&
+            velocityOpacity == 0f &&
+            velocityFlow == 0f &&
+            velocitySpacing == 0f &&
+            stabilization == 0f &&
+            rotationJitter == 0f &&
+            wetMix == 0f &&
+            tipImageId.isEmpty() &&
+            grainImageId.isEmpty()
+
+    fun withResponseFrom(preset: BrushConfig): BrushConfig = copy(
+        flow = preset.flow,
+        pressureCurve = preset.pressureCurve,
+        sizeCurve = preset.sizeCurve,
+        opacityCurve = preset.opacityCurve,
+        flowCurve = preset.flowCurve,
+        velocitySize = preset.velocitySize,
+        velocityOpacity = preset.velocityOpacity,
+        velocityFlow = preset.velocityFlow,
+        velocitySpacing = preset.velocitySpacing,
+        stabilization = preset.stabilization,
+        rotationJitter = preset.rotationJitter,
+        wetMix = preset.wetMix,
+        tipImageId = preset.tipImageId,
+        grainImageId = preset.grainImageId
+    )
+}
 
 object BuiltInBrushes {
     val defaults: List<BrushConfig> = listOf(
@@ -48,7 +104,10 @@ object BuiltInBrushes {
             taper = 0.7f,
             nibAngleDeg = 0f,
             isEraser = false,
-            isBuiltIn = true
+            isBuiltIn = true,
+            sizeCurve = ResponseCurve.FIRM,
+            stabilization = 0.18f,
+            tipImageId = "tip_round"
         ),
         BrushConfig(
             id = "builtin_graphite",
@@ -67,7 +126,11 @@ object BuiltInBrushes {
             taper = 0.4f,
             nibAngleDeg = 25f,
             isEraser = false,
-            isBuiltIn = true
+            isBuiltIn = true,
+            sizeCurve = ResponseCurve.SOFT,
+            velocityOpacity = 0.4f,
+            stabilization = 0.12f,
+            grainImageId = "grain_paper"
         ),
         BrushConfig(
             id = "builtin_calligraphy",
@@ -105,7 +168,11 @@ object BuiltInBrushes {
             taper = 0.35f,
             nibAngleDeg = 0f,
             isEraser = false,
-            isBuiltIn = true
+            isBuiltIn = true,
+            flow = 0.42f,
+            flowCurve = ResponseCurve.SOFT,
+            velocityFlow = 0.2f,
+            wetMix = 0.45f
         ),
         BrushConfig(
             id = "builtin_oil_bristle",
@@ -124,7 +191,9 @@ object BuiltInBrushes {
             taper = 0.3f,
             nibAngleDeg = 18f,
             isEraser = false,
-            isBuiltIn = true
+            isBuiltIn = true,
+            rotationJitter = 0.18f,
+            tipImageId = "tip_bristle"
         ),
         BrushConfig(
             id = "builtin_airbrush",
@@ -143,7 +212,10 @@ object BuiltInBrushes {
             taper = 0.2f,
             nibAngleDeg = 0f,
             isEraser = false,
-            isBuiltIn = true
+            isBuiltIn = true,
+            flow = 0.55f,
+            flowCurve = ResponseCurve.SOFT,
+            velocityFlow = 0.45f
         ),
         BrushConfig(
             id = "builtin_charcoal",
@@ -162,7 +234,11 @@ object BuiltInBrushes {
             taper = 0.25f,
             nibAngleDeg = 12f,
             isEraser = false,
-            isBuiltIn = true
+            isBuiltIn = true,
+            velocitySize = 0.3f,
+            stabilization = 0.08f,
+            rotationJitter = 0.2f,
+            grainImageId = "grain_charcoal"
         ),
         BrushConfig(
             id = "builtin_monoline",
@@ -181,7 +257,11 @@ object BuiltInBrushes {
             taper = 0.0f,
             nibAngleDeg = 0f,
             isEraser = false,
-            isBuiltIn = true
+            isBuiltIn = true,
+            pressureCurve = ResponseCurve.LINEAR,
+            sizeCurve = ResponseCurve.LINEAR,
+            opacityCurve = ResponseCurve.LINEAR,
+            stabilization = 0.35f
         ),
         BrushConfig(
             id = "builtin_fountain_pen",

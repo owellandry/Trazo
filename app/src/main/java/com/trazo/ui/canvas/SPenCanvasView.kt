@@ -52,7 +52,9 @@ data class CanvasGestureSettings(
     val twoFingerTapUndo: Boolean = true,
     val threeFingerTapRedo: Boolean = true,
     val fourFingerTapFullscreen: Boolean = true,
-    val longPressEyedropper: Boolean = true
+    val longPressEyedropper: Boolean = true,
+    val pressureGamma: Float = 1f,
+    val pressureGain: Float = 1f
 )
 
 /**
@@ -84,7 +86,7 @@ class SPenCanvasView(context: Context) : View(context) {
     var onFourFingerTapFullscreen: (() -> Unit)? = null
     var onEyedropperColorPicked: ((Int) -> Unit)? = null
     var onLockedLayerDrawAttempt: (() -> Unit)? = null
-    var onBucketFillRequested: ((Bitmap, Float, Float, Float, Int) -> Unit)? = null
+    var onBucketFillRequested: ((Float, Float, Int) -> Unit)? = null
     var isBucketFillPending: Boolean = false
         set(value) {
             field = value
@@ -274,8 +276,6 @@ class SPenCanvasView(context: Context) : View(context) {
         if (isBucketFillPending) return false
         val project = currentProject ?: return false
         val callback = onBucketFillRequested ?: return false
-        val reference = committedBitmap?.takeIf { !it.isRecycled } ?: return false
-        val referenceScale = bufferSpec?.scaleFromNative ?: return false
         if (isDrawingStroke || fullRenderInFlight || pendingBake.isNotEmpty()) return false
         val location = IntArray(2)
         getLocationOnScreen(location)
@@ -290,7 +290,7 @@ class SPenCanvasView(context: Context) : View(context) {
             onLockedLayerDrawAttempt?.invoke()
             return false
         }
-        callback(reference, referenceScale, canvasX, canvasY, colorArgb)
+        callback(canvasX, canvasY, colorArgb)
         return true
     }
 
@@ -489,12 +489,38 @@ class SPenCanvasView(context: Context) : View(context) {
                 renderCanvas.scale(scaleX, scaleY)
                 renderCanvas.concat(transform)
                 renderCanvas.clipRect(0f, 0f, project.widthPx.toFloat(), project.heightPx.toFloat())
-                BrushStrokeRenderer.renderProject(
-                    targetCanvas = renderCanvas,
-                    project = project,
-                    scale = 1f,
-                    forceTransparentBackground = true
-                )
+                val needsPickup = project.strokes.any { stroke ->
+                    stroke.rendererVersion >= BrushStrokeRenderer.RENDERER_VERSION &&
+                        (stroke.brush.wetMix > 0.01f || stroke.brush.nibShape == com.trazo.data.model.BrushNibShape.SMUDGE)
+                }
+                if (needsPickup) {
+                    val document = Bitmap.createBitmap(project.widthPx, project.heightPx, Bitmap.Config.ARGB_8888)
+                    document.density = Bitmap.DENSITY_NONE
+                    try {
+                        BrushStrokeRenderer.renderProject(
+                            targetCanvas = Canvas(document),
+                            project = project,
+                            scale = 1f,
+                            forceTransparentBackground = true,
+                            destination = document
+                        )
+                        renderCanvas.drawBitmap(
+                            document,
+                            null,
+                            RectF(0f, 0f, project.widthPx.toFloat(), project.heightPx.toFloat()),
+                            bitmapPaint
+                        )
+                    } finally {
+                        if (!document.isRecycled) document.recycle()
+                    }
+                } else {
+                    BrushStrokeRenderer.renderProject(
+                        targetCanvas = renderCanvas,
+                        project = project,
+                        scale = 1f,
+                        forceTransparentBackground = true
+                    )
+                }
                 renderCanvas.restoreToCount(saveCount)
             } catch (_: Throwable) {
                 rendered?.takeIf { !it.isRecycled }?.recycle()
@@ -577,7 +603,13 @@ class SPenCanvasView(context: Context) : View(context) {
                 requestFullRender(project, revision)
                 return false
             }
-            BrushStrokeRenderer.renderStroke(canvas, stroke, scale = scale)
+            BrushStrokeRenderer.renderStroke(
+                canvas,
+                stroke,
+                scale = scale,
+                destination = committedBitmap,
+                destinationScale = scale
+            )
             if (isEraser) pendingBake.removeAll { it.id == stroke.id }
             index++
         }
@@ -596,7 +628,8 @@ class SPenCanvasView(context: Context) : View(context) {
                 targetCanvas = canvas,
                 project = project,
                 scale = spec.scaleFromNative,
-                forceTransparentBackground = true
+                forceTransparentBackground = true,
+                destination = committedBitmap
             )
             bakedStrokeCount = project.strokes.size
             bakedAheadIds.clear()
@@ -619,7 +652,8 @@ class SPenCanvasView(context: Context) : View(context) {
                 targetCanvas = Canvas(rendered),
                 project = project,
                 scale = scale,
-                forceTransparentBackground = true
+                forceTransparentBackground = true,
+                destination = rendered
             )
             post {
                 if (generation != renderGeneration) {
@@ -692,7 +726,13 @@ class SPenCanvasView(context: Context) : View(context) {
             if (!isEraser && !strokeBakesOnFlattenedTop(stroke.layerId)) {
                 return false
             }
-            BrushStrokeRenderer.renderStroke(canvas, stroke, scale = scale)
+            BrushStrokeRenderer.renderStroke(
+                canvas,
+                stroke,
+                scale = scale,
+                destination = committedBitmap,
+                destinationScale = scale
+            )
             bakedAheadIds.add(stroke.id)
         }
         pendingBake.clear()
@@ -755,6 +795,8 @@ class SPenCanvasView(context: Context) : View(context) {
         )
         val previewStroke = DrawingStroke(
             id = activeStrokeId,
+            rendererVersion = BrushStrokeRenderer.RENDERER_VERSION,
+            textureSeed = BrushStrokeRenderer.seedFromId(activeStrokeId),
             layerId = activeLayerId,
             brush = previewBrush,
             colorArgb = Color.rgb(54, 209, 220),
@@ -824,8 +866,8 @@ class SPenCanvasView(context: Context) : View(context) {
         val spec = bufferSpec ?: return activeColorArgb
         val bmp = committedBitmap
         val (cx, cy) = screenToCanvas(sx, sy)
-        val bx = (cx * spec.scaleFromNative).roundToInt()
-        val by = (cy * spec.scaleFromNative).roundToInt()
+        val bx = com.trazo.engine.DocumentCoordinates.toPixel(cx, spec.scaleFromNative, bmp?.width ?: 0)
+        val by = com.trazo.engine.DocumentCoordinates.toPixel(cy, spec.scaleFromNative, bmp?.height ?: 0)
 
         val pixel = if (bmp != null && !bmp.isRecycled && bx in 0 until bmp.width && by in 0 until bmp.height) {
             bmp.getPixel(bx, by)
@@ -856,7 +898,9 @@ class SPenCanvasView(context: Context) : View(context) {
                 brush = brush.copy(isEraser = false, opacity = 0.45f),
                 colorArgb = Color.argb(140, 54, 209, 220),
                 isEraser = false,
-                points = activePoints
+                points = activePoints,
+                rendererVersion = BrushStrokeRenderer.RENDERER_VERSION,
+                textureSeed = BrushStrokeRenderer.seedFromId(activeStrokeId)
             )
         } else {
             DrawingStroke(
@@ -865,10 +909,18 @@ class SPenCanvasView(context: Context) : View(context) {
                 brush = brush,
                 colorArgb = activeColorArgb,
                 isEraser = false,
-                points = activePoints
+                points = activePoints,
+                rendererVersion = BrushStrokeRenderer.RENDERER_VERSION,
+                textureSeed = BrushStrokeRenderer.seedFromId(activeStrokeId)
             )
         }
-        BrushStrokeRenderer.renderStroke(canvas = canvas, stroke = liveStroke, scale = 1f)
+        BrushStrokeRenderer.renderStroke(
+            canvas = canvas,
+            stroke = liveStroke,
+            scale = 1f,
+            destination = committedBitmap,
+            destinationScale = bufferSpec?.scaleFromNative ?: 1f
+        )
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -922,7 +974,13 @@ class SPenCanvasView(context: Context) : View(context) {
             // Keep a newly committed stroke visible while an asynchronous full-layer bake is pending.
             pendingBake.forEach { stroke ->
                 if (!stroke.isEraser && !stroke.brush.isEraser) {
-                    BrushStrokeRenderer.renderStroke(canvas, stroke, scale = 1f)
+                    BrushStrokeRenderer.renderStroke(
+                        canvas,
+                        stroke,
+                        scale = 1f,
+                        destination = bmp,
+                        destinationScale = spec.scaleFromNative
+                    )
                 }
             }
 
@@ -1311,16 +1369,15 @@ class SPenCanvasView(context: Context) : View(context) {
     }
 
     private fun appendPointerSample(event: MotionEvent, pointerIndex: Int, isStylus: Boolean): Boolean {
-        val (cx, cy) = screenToCanvas(event.getX(pointerIndex), event.getY(pointerIndex))
-        val pressure = normalizePressure(event.getPressure(pointerIndex), isStylus)
-        val tilt = if (isStylus) event.getAxisValue(MotionEvent.AXIS_TILT, pointerIndex) else 0f
-        val orient = if (isStylus) event.getAxisValue(MotionEvent.AXIS_ORIENTATION, pointerIndex) else 0f
-
-        lastPressure = pressure
-        lastTiltDeg = Math.toDegrees(tilt.toDouble()).toInt()
-        val added = appendIfMoved(StrokePoint(cx, cy, pressure, tilt, orient))
-        emitTelemetry()
-        return added
+        return appendSample(
+            x = event.getX(pointerIndex),
+            y = event.getY(pointerIndex),
+            pressure = event.getPressure(pointerIndex),
+            tilt = if (isStylus) event.getAxisValue(MotionEvent.AXIS_TILT, pointerIndex) else 0f,
+            orientation = if (isStylus) event.getAxisValue(MotionEvent.AXIS_ORIENTATION, pointerIndex) else 0f,
+            timeMs = event.eventTime,
+            isStylus = isStylus
+        )
     }
 
     private fun startActiveStroke(event: MotionEvent, pointerIndex: Int, isStylus: Boolean, nowMs: Long): Boolean {
@@ -1374,18 +1431,22 @@ class SPenCanvasView(context: Context) : View(context) {
         // Read high-frequency 120Hz/240Hz batched stylus history first.
         var addedPoint = false
         for (historyIndex in 0 until event.historySize) {
-            val (hx, hy) = screenToCanvas(
-                event.getHistoricalX(pointerIndex, historyIndex),
-                event.getHistoricalY(pointerIndex, historyIndex)
-            )
-            val pressure = normalizePressure(event.getHistoricalPressure(pointerIndex, historyIndex), isStylus)
             val tilt = if (isStylus) {
                 event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, pointerIndex, historyIndex)
             } else 0f
             val orientation = if (isStylus) {
                 event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, pointerIndex, historyIndex)
             } else 0f
-            if (appendIfMoved(StrokePoint(hx, hy, pressure, tilt, orientation))) addedPoint = true
+            if (appendSample(
+                    x = event.getHistoricalX(pointerIndex, historyIndex),
+                    y = event.getHistoricalY(pointerIndex, historyIndex),
+                    pressure = event.getHistoricalPressure(pointerIndex, historyIndex),
+                    tilt = tilt,
+                    orientation = orientation,
+                    timeMs = event.getHistoricalEventTime(historyIndex),
+                    isStylus = isStylus
+                )
+            ) addedPoint = true
         }
         if (appendPointerSample(event, pointerIndex, isStylus)) addedPoint = true
         if (addedPoint) {
@@ -1394,9 +1455,44 @@ class SPenCanvasView(context: Context) : View(context) {
         }
     }
 
+    private fun appendSample(
+        x: Float,
+        y: Float,
+        pressure: Float,
+        tilt: Float,
+        orientation: Float,
+        timeMs: Long,
+        isStylus: Boolean
+    ): Boolean {
+        val (cx, cy) = screenToCanvas(x, y)
+        val normalized = normalizePressure(pressure, isStylus)
+        lastPressure = normalized
+        lastTiltDeg = Math.toDegrees(tilt.toDouble()).toInt()
+        val rawPoint = StrokePoint(
+            x = cx,
+            y = cy,
+            pressure = normalized,
+            tilt = tilt,
+            orientation = orientation,
+            timeNs = timeMs * 1_000_000L
+        )
+        val stabilized = com.trazo.engine.BrushResponse.stabilize(
+            previous = activePoints,
+            raw = rawPoint,
+            amount = activeStrokeBrush?.stabilization ?: activeBrush?.stabilization ?: 0f
+        )
+        val added = appendIfMoved(stabilized)
+        emitTelemetry()
+        return added
+    }
+
     private fun normalizePressure(raw: Float, isStylus: Boolean): Float {
         if (isStylus) {
-            return raw.coerceIn(0.04f, 1.0f)
+            return com.trazo.engine.BrushResponse.shapePressure(
+                raw = raw.coerceIn(0f, 1f),
+                gamma = gestureSettings.pressureGamma,
+                gain = gestureSettings.pressureGain
+            ).coerceIn(0.04f, 1f)
         }
         return if (raw <= 0.01f || raw >= 0.99f) 0.72f else raw.coerceIn(0.25f, 1.0f)
     }
@@ -1421,7 +1517,9 @@ class SPenCanvasView(context: Context) : View(context) {
                 colorArgb = activeColorArgb,
                 isEraser = activeStrokeIsEraser,
                 points = ArrayList(activePoints),
-                timestampMs = System.currentTimeMillis()
+                timestampMs = System.currentTimeMillis(),
+                rendererVersion = BrushStrokeRenderer.RENDERER_VERSION,
+                textureSeed = BrushStrokeRenderer.seedFromId(activeStrokeId)
             )
             val canvas = committedCanvas
             val canBake = if (activeStrokeIsEraser) {
@@ -1431,7 +1529,13 @@ class SPenCanvasView(context: Context) : View(context) {
             }
             val scale = bufferSpec?.scaleFromNative ?: 1f
             if (canBake && canvas != null && !fullRenderInFlight) {
-                BrushStrokeRenderer.renderStroke(canvas, committed, scale = scale)
+                BrushStrokeRenderer.renderStroke(
+                    canvas,
+                    committed,
+                    scale = scale,
+                    destination = committedBitmap,
+                    destinationScale = scale
+                )
                 bakedAheadIds.add(committed.id)
             } else {
                 pendingBake.add(committed)

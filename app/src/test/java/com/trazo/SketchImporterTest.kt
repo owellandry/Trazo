@@ -8,8 +8,13 @@ import com.trazo.engine.TimelapseMp4Exporter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.File
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class SketchImporterTest {
 
     @Test
@@ -54,9 +59,12 @@ class SketchImporterTest {
                 strokes = emptyList()
             )
 
+            tempFile.delete()
             CompactStrokeStorage.saveProject(tempFile, project)
-            val loaded = CompactStrokeStorage.loadProject(tempFile, 1080, 1920, 0x00000000)
+            val loaded = CompactStrokeStorage.loadProject(tempFile)
 
+            assertEquals(1080, loaded.widthPx)
+            assertEquals(1920, loaded.heightPx)
             assertEquals(2, loaded.layers.size)
             assertTrue(loaded.hasRasterLayers)
             assertEquals("/tmp/fake_layer_1.png", loaded.layers[0].rasterImagePath)

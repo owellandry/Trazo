@@ -25,3 +25,4 @@ dependencyResolutionManagement {
 rootProject.name = "Trazo Studio"
 
 include(":app")
+include(":ink-probe")

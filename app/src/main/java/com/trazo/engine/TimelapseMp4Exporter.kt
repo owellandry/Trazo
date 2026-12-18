@@ -251,7 +251,8 @@ object TimelapseMp4Exporter {
                         scale = scale,
                         maxStrokes = fullCount,
                         lastStrokePointFraction = frac,
-                        forceTransparentBackground = true
+                        forceTransparentBackground = true,
+                        destination = frameBitmap
                     )
                 } else {
                     // Progressive layer reveal for imported multi-layer Sony Sketch projects
@@ -262,7 +263,8 @@ object TimelapseMp4Exporter {
                         scale = scale,
                         maxStrokes = 0,
                         forceTransparentBackground = true,
-                        maxVisibleRasterLayers = visibleRaster
+                        maxVisibleRasterLayers = visibleRaster,
+                        destination = frameBitmap
                     )
                 }
 

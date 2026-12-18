@@ -166,6 +166,7 @@ private fun TrazoStudioApp(
                     }
                 },
                 onBucketFillRequested = viewModel::fillCanvasAt,
+                onFillReferenceMode = viewModel::setFillReferenceMode,
                 onRefreshMemory = viewModel::refreshMemoryTelemetry
             )
         }
