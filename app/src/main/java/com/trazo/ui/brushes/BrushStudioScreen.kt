@@ -860,14 +860,28 @@ private fun BrushEditorScreen(
                     accentColor = StylusTeal,
                     onValueChange = { draft = draft.copy(velocityFlow = it) }
                 )
-                StudioSlimSlider(
-                    label = "Velocidad → separación",
-                    valueText = "${(draft.velocitySpacing * 100).toInt()}%",
-                    value = draft.velocitySpacing,
-                    valueRange = 0f..1f,
-                    accentColor = StylusTeal,
-                    onValueChange = { draft = draft.copy(velocitySpacing = it) }
-                )
+                val usesContinuousRibbon = draft.scatter <= 0.01f &&
+                    (draft.isEraser || (draft.nibShape == BrushNibShape.ROUND && draft.hardness >= 0.70f))
+                if (usesContinuousRibbon) {
+                    Text(
+                        text = "La separación por velocidad no aplica a esta cinta continua.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = InkMuted
+                    )
+                } else {
+                    StudioSlimSlider(
+                        label = if (draft.nibShape == BrushNibShape.BRISTLE) {
+                            "Velocidad → separación de cerdas"
+                        } else {
+                            "Velocidad → separación"
+                        },
+                        valueText = "${(draft.velocitySpacing * 100).toInt()}%",
+                        value = draft.velocitySpacing,
+                        valueRange = 0f..1f,
+                        accentColor = StylusTeal,
+                        onValueChange = { draft = draft.copy(velocitySpacing = it) }
+                    )
+                }
                 StudioSlimSlider(
                     label = "Rotación aleatoria",
                     valueText = "${(draft.rotationJitter * 100).toInt()}%",

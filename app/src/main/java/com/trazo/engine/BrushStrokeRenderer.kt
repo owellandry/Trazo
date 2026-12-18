@@ -135,9 +135,11 @@ object BrushStrokeRenderer {
             return (value.allocationByteCount / 1024).coerceAtLeast(1)
         }
     }
+    private val rasterTransparencyCache = LruCache<String, Boolean>(128)
 
     fun evictRasterCache() {
         rasterLayerCache.evictAll()
+        rasterTransparencyCache.evictAll()
     }
 
     private fun loadRasterBitmap(path: String, targetW: Int, targetH: Int): Bitmap? {
@@ -173,6 +175,30 @@ object BrushStrokeRenderer {
             rasterLayerCache.put(cacheKey, decoded)
             return decoded
         }
+    }
+
+    private fun rasterHasTransparency(path: String, targetW: Int, targetH: Int): Boolean {
+        val file = File(path)
+        if (!file.exists() || file.length() == 0L) return false
+        val bitmap = loadRasterBitmap(path, targetW, targetH) ?: return false
+        val cacheKey = "${file.absolutePath}:${file.length()}:${file.lastModified()}:${bitmap.width}x${bitmap.height}"
+        synchronized(rasterTransparencyCache) {
+            rasterTransparencyCache.get(cacheKey)?.let { return it }
+        }
+
+        val row = IntArray(bitmap.width)
+        var hasTransparency = false
+        for (y in 0 until bitmap.height) {
+            bitmap.getPixels(row, 0, bitmap.width, 0, y, bitmap.width, 1)
+            if (row.any { (it ushr 24) < 255 }) {
+                hasTransparency = true
+                break
+            }
+        }
+        synchronized(rasterTransparencyCache) {
+            rasterTransparencyCache.put(cacheKey, hasTransparency)
+        }
+        return hasTransparency
     }
 
     /**
@@ -312,9 +338,11 @@ object BrushStrokeRenderer {
             scale = 1f,
             destination = reference
         )
-        val lineLayers = selected
-            .filter { it.sourceType != "bucket_fill" }
-            .map { it.copy(opacity = 1f) }
+        val lineLayers = selected.filter { layer ->
+            if (layer.sourceType == "bucket_fill") return@filter false
+            val rasterPath = layer.rasterImagePath?.takeIf { it.isNotBlank() }
+            rasterPath == null || rasterHasTransparency(rasterPath, project.widthPx, project.heightPx)
+        }.map { it.copy(opacity = 1f) }
         val lineIds = lineLayers.mapTo(HashSet()) { it.id }
         val coverage = createDocumentBitmap(project.widthPx, project.heightPx)
         renderProject(
@@ -322,9 +350,9 @@ object BrushStrokeRenderer {
             project = project.copy(
                 backgroundColorArgb = 0,
                 layers = lineLayers,
-                strokes = project.strokes.filter { stroke ->
-                    stroke.layerId in lineIds && !stroke.isEraser && !stroke.brush.isEraser
-                }
+                // Keep eraser strokes in this render: they remove pixels from the source line
+                // coverage just as they do from the visible layer.
+                strokes = project.strokes.filter { it.layerId in lineIds }
             ),
             scale = 1f,
             forceTransparentBackground = true,
@@ -516,6 +544,7 @@ object BrushStrokeRenderer {
         val b = Color.blue(colorArgb)
 
         val rendererVersion = renderContext.get()?.version ?: 0
+        val velocity = averageDynamics(pts, brush, rendererVersion)
         val avgPressure = if (cursor != null && brush.pressureOpacitySensitivity <= 0.001f) {
             1f
         } else {
@@ -527,12 +556,19 @@ object BrushStrokeRenderer {
             curve = brush.opacityCurve,
             rendererVersion = rendererVersion
         )
-        val flow = if (rendererVersion >= 4) brush.flow.coerceIn(0.05f, 1f) else 1f
-        val strokeOpacity = (brush.opacity * opFromP * flow).coerceIn(0.02f, 1.0f)
+        val flow = if (rendererVersion >= 4) {
+            brush.flow.coerceIn(0.05f, 1f) * velocity.flowScale
+        } else {
+            1f
+        }
+        val strokeOpacity = (brush.opacity * opFromP * flow * velocity.opacityScale).coerceIn(0.02f, 1.0f)
         val strokeAlpha = (strokeOpacity * 255f).toInt().coerceIn(2, 255)
         // A uniform translucent layer shifts the ink against the checkerboard
         // (for example #353333 reads as #333232). Opaque brushes keep their exact color.
-        val useAlphaLayer = !isEraser && brush.opacity < 0.995f && strokeAlpha < 254
+        // Version 4's pressure curve and flow can lower strokeAlpha even when the
+        // configured brush opacity is 100%; composite that response once for the whole ribbon.
+        val useAlphaLayer = !isEraser && strokeAlpha < 254 &&
+            (rendererVersion >= 4 || brush.opacity < 0.995f)
         var savedLayer = -1
         if (isEraser) {
             if (strokeAlpha < 254) {
@@ -808,6 +844,9 @@ object BrushStrokeRenderer {
         val g = Color.green(colorArgb)
         val b = Color.blue(colorArgb)
         val bristleCount = 7
+        val rendererVersion = renderContext.get()?.version ?: 0
+        val configuredFlow = if (rendererVersion >= 4) brush.flow.coerceIn(0.05f, 1f) else 1f
+        val configuredFilamentSpread = (0.85f + brush.spacing.coerceIn(0.05f, 1f) * 0.6f)
 
         if (pts.size == 1) {
             val p = pts[0]
@@ -815,12 +854,12 @@ object BrushStrokeRenderer {
             val fillPaint = obtainStrokePaint()
             fillPaint.xfermode = null
             fillPaint.shader = null
-            val alpha = computeStampAlpha(brush, p.pressure)
+            val alpha = (computeStampAlpha(brush, p.pressure) * configuredFlow).toInt().coerceIn(2, 255)
             val cx = p.x * scale
             val cy = p.y * scale
             for (k in 0 until bristleCount) {
                 val normPos = (k / (bristleCount - 1f)) * 2f - 1f
-                val bx = cx + normPos * rad * 0.85f
+                val bx = cx + normPos * rad * configuredFilamentSpread
                 val br = max(0.8f, rad * (0.20f + 0.12f * (1f - abs(normPos))))
                 fillPaint.color = Color.argb((alpha * 0.8f).toInt().coerceIn(4, 255), r, g, b)
                 canvas.drawCircle(bx, cy, br, fillPaint)
@@ -859,7 +898,7 @@ object BrushStrokeRenderer {
 
             noteDynamics(p0, p1, brush)
             val travelAngle = atan2(y1 - y0, x1 - x0)
-            val version = renderContext.get()?.version ?: 0
+            val version = rendererVersion
             val jitter = if (version >= 4 && brush.rotationJitter > 0.01f) {
                 BrushTipLibrary.rotationRadians(strokeSeed + i * 17) * brush.rotationJitter
             } else {
@@ -885,11 +924,17 @@ object BrushStrokeRenderer {
                 val interpTilt = p0.tilt + (p1.tilt - p0.tilt) * t
                 val globalProgress = (i + t) / totalSegments.toFloat()
                 val rad = computeStampRadius(baseR, brush, interpPressure, interpTilt, computeTaper(globalProgress, brush.taper))
-                val baseAlpha = computeStampAlpha(brush, interpPressure)
+                val velocityFlow = if (version >= 4) dynamicsLocal.get()?.flowScale ?: 1f else 1f
+                val baseAlpha = (
+                    computeStampAlpha(brush, interpPressure) * configuredFlow * velocityFlow
+                    ).toInt().coerceIn(2, 255)
+                val velocitySpacing = dynamicsLocal.get()?.spacingScale ?: 1f
+                val filamentSpread = configuredFilamentSpread *
+                    (1f + (velocitySpacing - 1f).coerceIn(0f, 1.6f) * 0.25f)
 
                 for (k in 0 until bristleCount) {
                     val normPos = (k / (bristleCount - 1f)) * 2f - 1f
-                    val offset = (normPos + bristleOffsetJitter[k]) * rad * 0.9f
+                    val offset = (normPos + bristleOffsetJitter[k]) * rad * filamentSpread
                     val bx = sx + perpX * offset
                     val by = sy + perpY * offset
                     if (hasPrev) {
@@ -1131,6 +1176,32 @@ object BrushStrokeRenderer {
                 brush = brush,
                 rendererVersion = renderContext.get()?.version ?: 0
             )
+        )
+    }
+
+    private fun averageDynamics(
+        points: List<StrokePoint>,
+        brush: BrushConfig,
+        rendererVersion: Int
+    ): BrushDynamics {
+        if (rendererVersion < 4 || points.size < 2) return BrushDynamics.NEUTRAL
+        var totalDistance = 0f
+        var opacity = 0f
+        var flow = 0f
+        for (index in 0 until points.lastIndex) {
+            val from = points[index]
+            val to = points[index + 1]
+            val distance = hypot(to.x - from.x, to.y - from.y)
+            if (distance <= 0.001f) continue
+            val dynamics = BrushResponse.dynamics(from, to, brush, rendererVersion)
+            totalDistance += distance
+            opacity += dynamics.opacityScale * distance
+            flow += dynamics.flowScale * distance
+        }
+        if (totalDistance <= 0.001f) return BrushDynamics.NEUTRAL
+        return BrushDynamics(
+            opacityScale = opacity / totalDistance,
+            flowScale = flow / totalDistance
         )
     }
 

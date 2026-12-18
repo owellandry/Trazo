@@ -18,4 +18,6 @@ local.properties
 debug.keystore
 .android-preview/
 work/*
-ink-probe/*
+ink-probe/build/
+branding/*
+.cursor/*
