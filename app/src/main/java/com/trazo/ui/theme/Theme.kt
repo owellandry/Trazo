@@ -3,12 +3,12 @@ package com.trazo.ui.theme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-private val StudioDarkColorScheme = darkColorScheme(
+private val StudioColorScheme = lightColorScheme(
     primary = StudioAccent,
     onPrimary = OnStudioAccent,
     primaryContainer = StudioAccentSoft,
@@ -27,25 +27,25 @@ private val StudioDarkColorScheme = darkColorScheme(
     onSurface = InkPrimary,
     surfaceVariant = StudioSurfaceElevated,
     onSurfaceVariant = InkSecondary,
-    surfaceContainerLowest = StudioCanvasBackdrop,
+    surfaceContainerLowest = StudioSurface,
     surfaceContainerLow = StudioSurface,
     surfaceContainer = StudioSurfaceElevated,
     surfaceContainerHigh = StudioSurfaceHigh,
-    surfaceContainerHighest = Color(0xFF34343B),
+    surfaceContainerHighest = StudioSurfaceHigh,
     outline = StudioBorder,
     outlineVariant = StudioBorderSubtle,
     error = StudioError,
     onError = Color.White,
     errorContainer = StudioErrorContainer,
-    onErrorContainer = Color(0xFFFFD8DC)
+    onErrorContainer = StudioError
 )
 
 private val StudioShapes = Shapes(
-    extraSmall = RoundedCornerShape(4.dp),
-    small = RoundedCornerShape(8.dp),
-    medium = RoundedCornerShape(10.dp),
-    large = RoundedCornerShape(14.dp),
-    extraLarge = RoundedCornerShape(18.dp)
+    extraSmall = RoundedCornerShape(6.dp),
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(18.dp),
+    extraLarge = RoundedCornerShape(24.dp)
 )
 
 @Composable
@@ -53,7 +53,7 @@ fun TrazoStudioTheme(
     content: @Composable () -> Unit
 ) {
     MaterialTheme(
-        colorScheme = StudioDarkColorScheme,
+        colorScheme = StudioColorScheme,
         typography = TrazoTypography,
         shapes = StudioShapes,
         content = content

@@ -110,6 +110,7 @@ import com.trazo.ui.theme.InkMuted
 import com.trazo.ui.theme.InkPrimary
 import com.trazo.ui.theme.InkSecondary
 import com.trazo.ui.theme.OnStudioAccent
+import com.trazo.ui.theme.OnStudioAccentSoft
 import com.trazo.ui.theme.StudioAccent
 import com.trazo.ui.theme.StudioAccentSoft
 import com.trazo.ui.theme.StudioBorderSubtle
@@ -350,7 +351,7 @@ fun CanvasScreen(
                                     onClick = { canvasViewRef?.resetViewport() },
                                     color = StudioSurfaceHigh,
                                     shape = RoundedCornerShape(7.dp),
-                                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.08f)),
+                                    border = BorderStroke(0.8.dp, StudioBorderSubtle),
                                     modifier = Modifier.testTag("canvas_reset_zoom")
                                 ) {
                                     TelemetryZoomLabel(stylusTelemetry)
@@ -990,7 +991,7 @@ fun CanvasScreen(
                                         }
                                         Icon(icon, contentDescription = null, tint = if (selected) StudioAccent else InkMuted, modifier = Modifier.size(14.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text(tab.label, style = MaterialTheme.typography.labelSmall, color = if (selected) Color.White else InkSecondary)
+                                        Text(tab.label, style = MaterialTheme.typography.labelSmall, color = if (selected) OnStudioAccentSoft else InkSecondary)
                                     }
                                 }
                             }

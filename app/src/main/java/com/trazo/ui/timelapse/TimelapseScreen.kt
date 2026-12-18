@@ -87,6 +87,7 @@ import com.trazo.ui.gallery.StudioPrimaryGradientButton
 import com.trazo.ui.gallery.formatCompactBytes
 import com.trazo.ui.theme.InkMuted
 import com.trazo.ui.theme.OnStudioAccent
+import com.trazo.ui.theme.OnStudioAccentSoft
 import com.trazo.ui.theme.InkPrimary
 import com.trazo.ui.theme.InkSecondary
 import com.trazo.ui.theme.StudioAccent
@@ -97,6 +98,7 @@ import com.trazo.ui.theme.StudioErrorContainer
 import com.trazo.ui.theme.StudioSuccess
 import com.trazo.ui.theme.StudioSurface
 import com.trazo.ui.theme.StudioSurfaceElevated
+import com.trazo.ui.theme.StudioSurfaceHigh
 import com.trazo.ui.theme.StylusTeal
 import com.trazo.ui.theme.StylusTealContainer
 import kotlinx.coroutines.Dispatchers
@@ -253,13 +255,11 @@ fun TimelapseScreen(
             }
 
             Column(modifier = Modifier.fillMaxSize()) {
-                // Machined Cinema Top Header
+                // Playback header
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(listOf(Color(0xFF1D1E24), Color(0xFF16171C)))
-                        )
+                        .background(StudioSurface)
                         .statusBarsPadding()
                 ) {
                     Row(
@@ -330,7 +330,7 @@ fun TimelapseScreen(
                             )
                         }
                     }
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.07f))
+                    HorizontalDivider(color = StudioBorder)
                 }
 
                 val proj = project
@@ -469,13 +469,13 @@ fun TimelapseScreen(
                                         shape = RoundedCornerShape(9.dp),
                                         border = BorderStroke(
                                             1.dp,
-                                            if (active) StudioAccent else Color.White.copy(alpha = 0.08f)
+                                            if (active) StudioAccent else StudioBorder
                                         )
                                     ) {
                                         Text(
                                             text = "${spd.toInt()}×",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (active) Color.White else InkSecondary,
+                                            color = if (active) OnStudioAccentSoft else InkSecondary,
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.5.dp)
                                         )
                                     }
@@ -562,14 +562,14 @@ private fun ExportTimelapseMp4Sheet(
                             onClick = { if (!progress.isExporting) selectedQuality = quality },
                             color = if (active) StudioAccentSoft else StudioSurfaceElevated,
                             shape = RoundedCornerShape(11.dp),
-                            border = BorderStroke(1.dp, if (active) StudioAccent else Color.White.copy(alpha = 0.08f)),
+                            border = BorderStroke(1.dp, if (active) StudioAccent else StudioBorder),
                             modifier = Modifier.weight(1f)
                         ) {
                             Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 11.dp)) {
                                 Text(
                                     text = quality.label,
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = if (active) Color.White else InkSecondary
+                                    color = if (active) OnStudioAccentSoft else InkSecondary
                                 )
                             }
                         }
@@ -586,14 +586,14 @@ private fun ExportTimelapseMp4Sheet(
                             onClick = { if (!progress.isExporting) selectedDurationSec = sec },
                             color = if (active) StudioAccentSoft else StudioSurfaceElevated,
                             shape = RoundedCornerShape(11.dp),
-                            border = BorderStroke(1.dp, if (active) StudioAccent else Color.White.copy(alpha = 0.08f)),
+                            border = BorderStroke(1.dp, if (active) StudioAccent else StudioBorder),
                             modifier = Modifier.weight(1f)
                         ) {
                             Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 11.dp)) {
                                 Text(
                                     text = "${sec}s",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = if (active) Color.White else InkSecondary
+                                    color = if (active) OnStudioAccentSoft else InkSecondary
                                 )
                             }
                         }
@@ -603,7 +603,7 @@ private fun ExportTimelapseMp4Sheet(
 
             if (progress.isExporting) {
                 Surface(
-                    color = Color(0xFF1C1E26),
+                    color = StudioSurfaceElevated,
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, StudioAccent.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth()
@@ -619,7 +619,7 @@ private fun ExportTimelapseMp4Sheet(
                         LinearProgressIndicator(
                             progress = { progress.progressFraction.coerceIn(0f, 1f) },
                             color = StudioAccent,
-                            trackColor = Color(0xFF2A2D38),
+                            trackColor = StudioSurfaceHigh,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(6.dp)
@@ -633,7 +633,7 @@ private fun ExportTimelapseMp4Sheet(
                 Surface(
                     color = if (res.success) StylusTealContainer.copy(alpha = 0.65f) else StudioErrorContainer,
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, if (res.success) StudioSuccess.copy(alpha = 0.4f) else Color.White.copy(alpha = 0.1f)),
+                    border = BorderStroke(1.dp, if (res.success) StudioSuccess.copy(alpha = 0.4f) else StudioBorder),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(

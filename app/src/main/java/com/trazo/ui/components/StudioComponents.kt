@@ -73,29 +73,28 @@ fun TrazoBrandEmblem(
 }
 
 /**
- * Machined specular frosted-glass studio container (Procreate / Adobe Fresco aesthetic).
- * Uses a subtle top-lit 1dp vertical gradient border that mimics brushed anodized glass.
+ * Shared raised surface for editor panels, popovers and playback controls.
  */
 @Composable
 fun StudioGlassPanel(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 12.dp,
     borderColor: Color = StudioBorder,
-    backgroundAlpha: Float = 0.96f,
+    backgroundAlpha: Float = 1f,
     content: @Composable () -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
     Surface(
         modifier = modifier,
         shape = shape,
-        color = StudioSurface.copy(alpha = backgroundAlpha.coerceIn(0.9f, 1f)),
+        color = StudioSurface.copy(alpha = backgroundAlpha.coerceIn(0.94f, 1f)),
         border = BorderStroke(1.dp, borderColor),
         content = content
     )
 }
 
 /**
- * Refined monochrome studio toolbar button with crisp active glow pill.
+ * Consistent toolbar button with a clear active state and a tablet friendly touch target.
  */
 @Composable
 fun StudioToolIconButton(
@@ -106,12 +105,12 @@ fun StudioToolIconButton(
     activeTint: Color = com.trazo.ui.theme.OnStudioAccent,
     activeContainer: Color = StudioAccent,
     inactiveTint: Color = InkSecondary,
-    size: Dp = 36.dp,
+    size: Dp = 40.dp,
     iconSize: Dp = 18.dp,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(12.dp)
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
@@ -243,7 +242,7 @@ fun StudioVerticalSlider(
 }
 
 /**
- * Precision horizontal pro slider with machined specular thumb and tabular readout pill.
+ * Precision horizontal slider with a readable value chip.
  */
 @Composable
 fun StudioSlimSlider(
@@ -275,7 +274,7 @@ fun StudioSlimSlider(
             Surface(
                 color = StudioSurfaceHigh,
                 shape = RoundedCornerShape(6.dp),
-                border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.08f))
+                border = BorderStroke(0.8.dp, StudioBorder)
             ) {
                 Text(
                     text = valueText,

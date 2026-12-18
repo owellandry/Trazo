@@ -2,36 +2,36 @@ package com.trazo.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Warm graphite. One ivory accent. No second neon.
-val StudioCanvasBackdrop = Color(0xFF0E0E0D)
-val StudioVoid = Color(0xFF121110)
-val StudioSurface = Color(0xFF1A1917)
-val StudioSurfaceElevated = Color(0xFF22211E)
-val StudioSurfaceHigh = Color(0xFF2C2A27)
-val StudioPanelGlass = Color(0xF21A1917)
-val StudioBorder = Color(0xFF3A3834)
-val StudioBorderSubtle = Color(0xFF2A2825)
+// Paper surfaces for the library and tool panels; the drawing stage stays graphite.
+val StudioCanvasBackdrop = Color(0xFF242320)
+val StudioVoid = Color(0xFFF5F2EB)
+val StudioSurface = Color(0xFFFFFEFB)
+val StudioSurfaceElevated = Color(0xFFF1ECE3)
+val StudioSurfaceHigh = Color(0xFFE7E0D5)
+val StudioPanelGlass = Color(0xFFFCFAF6)
+val StudioBorder = Color(0xFFD8D0C5)
+val StudioBorderSubtle = Color(0xFFE7E1D8)
 
-val StudioAccent = Color(0xFFEDE6DA)
-val StudioAccentSoft = Color(0xFF3A342C)
-val OnStudioAccent = Color(0xFF1C1A17)
-val OnStudioAccentSoft = Color(0xFFEDE6DA)
+val StudioAccent = Color(0xFFB76543)
+val StudioAccentSoft = Color(0xFFF1DFD3)
+val OnStudioAccent = Color(0xFFFFFFFF)
+val OnStudioAccentSoft = Color(0xFF5B2C1B)
 
-// Kept as names so existing call sites stay quiet instead of cyan.
-val StylusTeal = Color(0xFFC8C1B4)
-val StylusTealContainer = Color(0xFF2A2824)
-val OnStylusTeal = Color(0xFF1C1A17)
-val OnStylusTealContainer = Color(0xFFE7E1D6)
+// Legacy token names retained while all screens move to the same warm accent.
+val StylusTeal = Color(0xFF9A5A3C)
+val StylusTealContainer = Color(0xFFF0E0D5)
+val OnStylusTeal = Color(0xFFFFFFFF)
+val OnStylusTealContainer = Color(0xFF4E2B1F)
 
-val StudioGold = Color(0xFFD7CBB6)
-val StudioGoldContainer = Color(0xFF3A342C)
-val OnStudioGold = Color(0xFF1C1A17)
-val OnStudioGoldContainer = Color(0xFFEDE6DA)
+val StudioGold = Color(0xFF9B753A)
+val StudioGoldContainer = Color(0xFFF2E9D7)
+val OnStudioGold = Color(0xFFFFFFFF)
+val OnStudioGoldContainer = Color(0xFF493918)
 
-val InkPrimary = Color(0xFFF4F1EB)
-val InkSecondary = Color(0xFFB7B1A8)
-val InkMuted = Color(0xFF7C776F)
+val InkPrimary = Color(0xFF28251F)
+val InkSecondary = Color(0xFF5E584F)
+val InkMuted = Color(0xFF837B70)
 
-val StudioError = Color(0xFFE15A5A)
-val StudioErrorContainer = Color(0xFF3C2424)
-val StudioSuccess = Color(0xFF8FAF86)
+val StudioError = Color(0xFFB33D35)
+val StudioErrorContainer = Color(0xFFF8E4E1)
+val StudioSuccess = Color(0xFF547A4A)

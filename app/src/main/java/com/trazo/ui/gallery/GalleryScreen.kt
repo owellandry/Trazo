@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -98,6 +99,7 @@ import com.trazo.ui.components.StudioToolIconButton
 import com.trazo.ui.components.TrazoBrandEmblem
 import com.trazo.ui.theme.InkMuted
 import com.trazo.ui.theme.OnStudioAccent
+import com.trazo.ui.theme.OnStudioAccentSoft
 import com.trazo.ui.theme.InkPrimary
 import com.trazo.ui.theme.InkSecondary
 import com.trazo.ui.theme.StudioAccent
@@ -155,35 +157,45 @@ fun GalleryScreen(
                     .statusBarsPadding()
                     .navigationBarsPadding()
             ) {
-                Row(
+            Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 28.dp, end = 20.dp, top = 8.dp, bottom = 4.dp)
+                        .padding(start = 32.dp, end = 28.dp, top = 18.dp, bottom = 14.dp)
                 ) {
-                    Text("Trazo", style = MaterialTheme.typography.headlineSmall, color = InkPrimary)
+                    TrazoBrandEmblem(modifier = Modifier.size(42.dp))
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                        modifier = Modifier.padding(start = 14.dp)
+                    ) {
+                        Text("Tu estudio", style = MaterialTheme.typography.headlineMedium, color = InkPrimary)
+                        Text(
+                            "${state.totalCount} ${if (state.totalCount == 1) "obra" else "obras"} · Todo tu trabajo en un solo lugar",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = InkSecondary
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
                     OutlinedTextField(
                         value = state.searchQuery,
                         onValueChange = onSearchChange,
-                        placeholder = { Text("Buscar", color = InkMuted) },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = InkMuted, modifier = Modifier.size(18.dp)) },
+                        placeholder = { Text("Buscar obras", color = InkMuted) },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = InkMuted, modifier = Modifier.size(19.dp)) },
                         singleLine = true,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(13.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedContainerColor = StudioSurface,
                             unfocusedContainerColor = StudioSurface,
-                            focusedBorderColor = StudioBorder,
-                            unfocusedBorderColor = Color.Transparent
+                            focusedBorderColor = StudioAccent,
+                            unfocusedBorderColor = StudioBorder
                         ),
                         modifier = Modifier
-                            .padding(start = 28.dp)
-                            .width(280.dp)
+                            .width(250.dp)
                             .testTag("gallery_search_input")
                     )
-                    Spacer(Modifier.weight(1f))
                     TextButton(
                         onClick = { showImportSketchSheet = true },
-                        modifier = Modifier.testTag("gallery_import_sketch_button")
+                        modifier = Modifier.padding(start = 8.dp).testTag("gallery_import_sketch_button")
                     ) {
                         Text("Importar", color = InkSecondary)
                     }
@@ -194,7 +206,7 @@ fun GalleryScreen(
                         Text("Pinceles", color = InkSecondary)
                     }
                     StudioPrimaryGradientButton(
-                        text = "Nuevo",
+                        text = "Nuevo lienzo",
                         icon = Icons.Default.Add,
                         compact = true,
                         onClick = { showNewCanvasSheet = true },
@@ -202,61 +214,75 @@ fun GalleryScreen(
                     )
                 }
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(22.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(start = 28.dp, end = 28.dp, top = 6.dp, bottom = 12.dp)
+                LazyRow(
+                    contentPadding = PaddingValues(start = 32.dp, end = 28.dp, bottom = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    GalleryStatusFilter.entries.forEach { filter ->
+                    items(GalleryStatusFilter.entries) { filter ->
                         val active = state.statusFilter == filter && state.selectedTag == null
                         val count = when (filter) {
                             GalleryStatusFilter.ALL -> state.totalCount
                             GalleryStatusFilter.COMPLETED -> state.completedCount
                             GalleryStatusFilter.IN_PROGRESS -> state.totalCount - state.completedCount
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier
-                                .clickable {
-                                    onStatusFilterChange(filter)
-                                    if (state.selectedTag != null) onTagClick(null)
-                                }
-                                .testTag("filter_status_${filter.name.lowercase()}")
+                        Surface(
+                            onClick = {
+                                onStatusFilterChange(filter)
+                                if (state.selectedTag != null) onTagClick(null)
+                            },
+                            color = if (active) StudioAccentSoft else StudioSurface,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, if (active) StudioAccent.copy(alpha = 0.55f) else StudioBorderSubtle),
+                            modifier = Modifier.testTag("filter_status_${filter.name.lowercase()}")
                         ) {
-                            Text(
-                                filter.label,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (active) InkPrimary else InkMuted
-                            )
-                            Text("$count", style = MaterialTheme.typography.labelSmall, color = InkMuted)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Text(filter.label, style = MaterialTheme.typography.labelLarge, color = if (active) OnStudioAccentSoft else InkSecondary)
+                                Text("$count", style = MaterialTheme.typography.labelSmall, color = if (active) StudioAccent else InkMuted)
+                            }
                         }
                     }
-                    state.allTags.forEach { tag ->
-                        val active = state.selectedTag == tag
-                        Text(
-                            text = tag,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (active) InkPrimary else InkMuted,
-                            modifier = Modifier
-                                .clickable { onTagClick(tag) }
-                                .testTag("filter_tag_$tag")
-                        )
+                    if (state.allTags.isNotEmpty()) {
+                        item {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 4.dp).width(1.dp).height(22.dp)
+                                    .background(StudioBorder)
+                            )
+                        }
+                        items(state.allTags) { tag ->
+                            val active = state.selectedTag == tag
+                            Surface(
+                                onClick = { onTagClick(tag) },
+                                color = if (active) StudioAccentSoft else StudioSurface,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, if (active) StudioAccent.copy(alpha = 0.55f) else StudioBorderSubtle),
+                                modifier = Modifier.testTag("filter_tag_$tag")
+                            ) {
+                                Text(
+                                    text = "#$tag",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (active) OnStudioAccentSoft else InkSecondary,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
                 HorizontalDivider(color = StudioBorderSubtle)
 
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 204.dp),
-                    contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 22.dp, bottom = 36.dp),
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(24.dp),
+                    columns = GridCells.Adaptive(minSize = 250.dp),
+                    contentPadding = PaddingValues(start = 32.dp, end = 32.dp, top = 24.dp, bottom = 36.dp),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(26.dp),
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
                 ) {
                     if (state.artworks.isEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
@@ -316,6 +342,11 @@ fun GalleryScreen(
                             TrazoBrandEmblem(modifier = Modifier.size(30.dp))
                             Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
                                 Text("Trazo", style = MaterialTheme.typography.titleLarge, color = InkPrimary)
+                                Text(
+                                    "${state.totalCount} ${if (state.totalCount == 1) "obra" else "obras"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = InkMuted
+                                )
                             }
                         }
 
@@ -327,7 +358,7 @@ fun GalleryScreen(
                                 icon = if (searchExpanded) Icons.Default.Close else Icons.Default.Search,
                                 contentDescription = "Buscar obra",
                                 active = searchExpanded || state.searchQuery.isNotEmpty(),
-                                activeContainer = Color(0xFF282B36),
+                                activeContainer = StudioAccentSoft,
                                 activeTint = StudioAccent,
                                 size = 38.dp,
                                 iconSize = 19.dp,
@@ -389,10 +420,10 @@ fun GalleryScreen(
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = Color(0xFF101114),
-                                    unfocusedContainerColor = Color(0xFF101114),
+                                    focusedContainerColor = StudioSurface,
+                                    unfocusedContainerColor = StudioSurface,
                                     focusedBorderColor = StudioAccent,
-                                    unfocusedBorderColor = Color.White.copy(alpha = 0.08f)
+                                    unfocusedBorderColor = StudioBorder
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -420,11 +451,11 @@ fun GalleryScreen(
                                     onStatusFilterChange(filter)
                                     if (state.selectedTag != null) onTagClick(null)
                                 },
-                                color = if (active) Color(0xFF282A33) else Color.Transparent,
-                                shape = RoundedCornerShape(9.dp),
+                                color = if (active) StudioAccentSoft else StudioSurface,
+                                shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(
                                     1.dp,
-                                    if (active) Color.White.copy(alpha = 0.14f) else Color.Transparent
+                                    if (active) StudioAccent.copy(alpha = 0.55f) else StudioBorderSubtle
                                 ),
                                 modifier = Modifier.testTag("filter_status_${filter.name.lowercase()}")
                             ) {
@@ -444,7 +475,7 @@ fun GalleryScreen(
                                     Text(
                                         filter.label,
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = if (active) InkPrimary else InkMuted
+                                        color = if (active) OnStudioAccentSoft else InkSecondary
                                     )
                                     if (count > 0) {
                                         Text(
@@ -464,25 +495,25 @@ fun GalleryScreen(
                                         .padding(vertical = 6.dp)
                                         .width(1.dp)
                                         .height(18.dp)
-                                        .background(Color.White.copy(alpha = 0.10f))
+                                .background(StudioBorder)
                                 )
                             }
                             items(state.allTags) { tag ->
                                 val active = state.selectedTag == tag
                                 Surface(
                                     onClick = { onTagClick(tag) },
-                                    color = if (active) StudioAccentSoft else Color(0xFF1F2026),
-                                    shape = RoundedCornerShape(9.dp),
+                                    color = if (active) StudioAccentSoft else StudioSurface,
+                                    shape = RoundedCornerShape(10.dp),
                                     border = BorderStroke(
                                         1.dp,
-                                        if (active) StudioAccent else Color.White.copy(alpha = 0.08f)
+                                        if (active) StudioAccent.copy(alpha = 0.55f) else StudioBorderSubtle
                                     ),
                                     modifier = Modifier.testTag("filter_tag_$tag")
                                 ) {
                                     Text(
                                         text = "#$tag",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (active) StudioAccent else InkSecondary,
+                                        color = if (active) OnStudioAccentSoft else InkSecondary,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                                     )
                                 }
@@ -490,7 +521,7 @@ fun GalleryScreen(
                         }
                     }
 
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.07f), thickness = 1.dp)
+                    HorizontalDivider(color = StudioBorderSubtle, thickness = 1.dp)
                 }
 
                 LazyVerticalGrid(
@@ -629,54 +660,70 @@ private fun StudioEmptyPortfolio(
     onOpenBrushStudio: () -> Unit,
     onImportSketch: () -> Unit
 ) {
-    Column(
-        verticalArrangement = Arrangement.spacedBy(28.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 36.dp, end = 48.dp)
+    Box(
+        contentAlignment = Alignment.TopCenter,
+        modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Sin obras", style = MaterialTheme.typography.headlineMedium, color = InkPrimary)
-            Text(
-                "Un lienzo en blanco, o un archivo de Sketch.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = InkSecondary
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StudioPrimaryGradientButton(
-                text = "Nuevo lienzo",
-                icon = Icons.Default.Add,
-                onClick = onCustomCanvas,
-                modifier = Modifier.testTag("empty_create_canvas_button")
-            )
-            TextButton(onClick = onImportSketch, modifier = Modifier.testTag("empty_import_sketch_card")) {
-                Text("Importar", color = InkSecondary)
-            }
-            TextButton(onClick = onOpenBrushStudio, modifier = Modifier.testTag("empty_brushes_button")) {
-                Text("Pinceles", color = InkSecondary)
-            }
-        }
-        Column {
-            Text("Tamaños", style = MaterialTheme.typography.labelLarge, color = InkMuted)
-            Spacer(Modifier.height(8.dp))
-            CanvasPresets.all.take(6).forEach { preset ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onQuickPreset(preset) }
-                        .padding(vertical = 14.dp)
-                ) {
-                    Text(preset.title, style = MaterialTheme.typography.bodyLarge, color = InkPrimary)
+        Surface(
+            color = StudioSurface,
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.dp, StudioBorderSubtle),
+            modifier = Modifier.fillMaxWidth().widthIn(max = 1040.dp)
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 26.dp)
+            ) {
+                TrazoBrandEmblem(modifier = Modifier.size(48.dp))
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("Empieza tu primera obra", style = MaterialTheme.typography.headlineMedium, color = InkPrimary)
                     Text(
-                        "${preset.widthPx} × ${preset.heightPx}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = InkMuted
+                        "Crea un lienzo nuevo o importa tu trabajo de Sony Sketch.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = InkSecondary
                     )
                 }
-                HorizontalDivider(color = StudioBorderSubtle)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    StudioPrimaryGradientButton(
+                        text = "Nuevo lienzo",
+                        icon = Icons.Default.Add,
+                        onClick = onCustomCanvas,
+                        modifier = Modifier.testTag("empty_create_canvas_button")
+                    )
+                    TextButton(onClick = onImportSketch, modifier = Modifier.testTag("empty_import_sketch_card")) {
+                        Text("Importar", color = InkSecondary)
+                    }
+                    TextButton(onClick = onOpenBrushStudio, modifier = Modifier.testTag("empty_brushes_button")) {
+                        Text("Explorar pinceles", color = InkSecondary)
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(9.dp), modifier = Modifier.fillMaxWidth()) {
+                    Text("Formatos para empezar", style = MaterialTheme.typography.labelLarge, color = InkSecondary)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        items(CanvasPresets.all.take(6)) { preset ->
+                            Surface(
+                                onClick = { onQuickPreset(preset) },
+                                color = StudioSurfaceElevated,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, StudioBorderSubtle),
+                                modifier = Modifier.width(170.dp).testTag("empty_preset_${preset.id}")
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp)
+                                ) {
+                                    Text(preset.title, style = MaterialTheme.typography.labelLarge, color = InkPrimary)
+                                    Text(
+                                        "${preset.widthPx} × ${preset.heightPx}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = InkSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -698,12 +745,16 @@ private fun PortfolioArtworkItem(
     }
     val hasThumb = thumbFile != null && thumbFile.exists() && thumbFile.length() > 0L
 
-    Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("artwork_card_${artwork.id}")
+    Surface(
+        color = StudioSurface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, StudioBorderSubtle),
+        modifier = Modifier.fillMaxWidth().testTag("artwork_card_${artwork.id}")
     ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth().padding(10.dp)
+        ) {
         // Museum-Grade Matte Framed Canvas Preview
         val frameShape = RoundedCornerShape(14.dp)
         Box(
@@ -807,7 +858,7 @@ private fun PortfolioArtworkItem(
                         Icon(
                             Icons.Default.PlayArrow,
                             contentDescription = stringResource(R.string.cd_timelapse),
-                            tint = InkPrimary,
+                        tint = Color.White,
                             modifier = Modifier.size(17.dp)
                         )
                     }
@@ -829,15 +880,15 @@ private fun PortfolioArtworkItem(
             ) {
                 Text(
                     text = artwork.title,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleMedium,
                     color = InkPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = "${artwork.widthPx}×${artwork.heightPx} · ${formatCompactBytes(artwork.storageBytes)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = InkMuted,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = InkSecondary,
                     maxLines = 1
                 )
                 val tags = artwork.tagsList()
@@ -867,7 +918,7 @@ private fun PortfolioArtworkItem(
                 DropdownMenu(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
-                    containerColor = Color(0xFF1D1E24)
+                    containerColor = StudioSurface
                 ) {
                     DropdownMenuItem(
                         text = { Text("Etiquetas y estado") },
@@ -913,6 +964,7 @@ private fun PortfolioArtworkItem(
                 }
             }
         }
+    }
     }
 }
 

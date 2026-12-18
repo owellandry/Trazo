@@ -19,12 +19,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.trazo.ui.theme.InkMuted
 import com.trazo.ui.theme.InkPrimary
 import com.trazo.ui.theme.InkSecondary
 import com.trazo.ui.theme.StudioAccent
+import com.trazo.ui.theme.StudioBorderSubtle
+import com.trazo.ui.theme.StudioAccentSoft
 import com.trazo.ui.theme.StudioSurface
 import com.trazo.ui.theme.StudioSurfaceElevated
 import com.trazo.ui.theme.StylusTeal
@@ -97,7 +98,7 @@ fun CanvasGesturesDialog(
                 )
 
                 Surface(
-                    color = Color(0xFF152028),
+                    color = StudioAccentSoft,
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, StylusTeal.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
@@ -129,7 +130,7 @@ private fun GestureToggleRow(
     Surface(
         color = StudioSurfaceElevated,
         shape = RoundedCornerShape(11.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.07f)),
+        border = BorderStroke(1.dp, StudioBorderSubtle),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(

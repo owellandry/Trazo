@@ -41,7 +41,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -56,6 +55,7 @@ import com.trazo.ui.gallery.AlphaCheckerboard
 import com.trazo.ui.gallery.formatCompactBytes
 import com.trazo.ui.theme.InkMuted
 import com.trazo.ui.theme.OnStudioAccent
+import com.trazo.ui.theme.OnStudioAccentSoft
 import com.trazo.ui.theme.InkPrimary
 import com.trazo.ui.theme.InkSecondary
 import com.trazo.ui.theme.StudioAccent
@@ -136,12 +136,10 @@ fun ExportPngModalSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(alphaCardShape)
-                    .background(
-                        Brush.verticalGradient(listOf(Color(0xFF21222A), Color(0xFF191A20)))
-                    )
+                    .background(StudioSurfaceElevated)
                     .border(
                         width = 1.dp,
-                        color = if (transparentBg) StudioAccent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.08f),
+                        color = if (transparentBg) StudioAccent.copy(alpha = 0.65f) else StudioBorder,
                         shape = alphaCardShape
                     )
                     .padding(horizontal = 14.dp, vertical = 12.dp)
@@ -191,8 +189,8 @@ fun ExportPngModalSheet(
                             color = if (active) StudioAccentSoft else StudioSurfaceElevated,
                             shape = RoundedCornerShape(11.dp),
                             border = BorderStroke(
-                                1.dp,
-                                if (active) StudioAccent else Color.White.copy(alpha = 0.08f)
+                            1.dp,
+                            if (active) StudioAccent else StudioBorder
                             ),
                             modifier = Modifier.weight(1f)
                         ) {
@@ -200,7 +198,7 @@ fun ExportPngModalSheet(
                                 Text(
                                     text = label,
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = if (active) Color.White else InkSecondary
+                                    color = if (active) OnStudioAccentSoft else InkSecondary
                                 )
                             }
                         }
@@ -219,7 +217,7 @@ fun ExportPngModalSheet(
                     shape = RoundedCornerShape(11.dp),
                     border = BorderStroke(
                         1.dp,
-                        if (exportResult.success) StudioSuccess.copy(alpha = 0.4f) else Color.White.copy(alpha = 0.1f)
+                        if (exportResult.success) StudioSuccess.copy(alpha = 0.4f) else StudioBorder
                     ),
                     modifier = Modifier.fillMaxWidth()
                 ) {

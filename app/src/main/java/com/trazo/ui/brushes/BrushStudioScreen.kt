@@ -28,7 +28,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -84,12 +86,14 @@ import com.trazo.ui.gallery.StudioPrimaryGradientButton
 import com.trazo.ui.theme.InkMuted
 import com.trazo.ui.theme.InkPrimary
 import com.trazo.ui.theme.InkSecondary
+import com.trazo.ui.theme.OnStudioAccentSoft
 import com.trazo.ui.theme.StudioAccent
 import com.trazo.ui.theme.StudioAccentSoft
+import com.trazo.ui.theme.StudioBorder
 import com.trazo.ui.theme.StudioBorderSubtle
-import com.trazo.ui.theme.StudioCanvasBackdrop
 import com.trazo.ui.theme.StudioError
 import com.trazo.ui.theme.StudioSurface
+import com.trazo.ui.theme.StudioSurfaceElevated
 import com.trazo.ui.theme.StudioVoid
 import com.trazo.ui.theme.StylusTeal
 import java.util.UUID
@@ -138,13 +142,11 @@ fun BrushStudioScreen(
             .fillMaxSize()
             .background(StudioVoid)
     ) {
-        // Machined Studio Header Bar
+        // Brush library header
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(listOf(ComposeColor(0xFF1D1E24), ComposeColor(0xFF16171C)))
-                )
+                .background(StudioSurface)
                 .statusBarsPadding()
         ) {
             Row(
@@ -216,28 +218,30 @@ fun BrushStudioScreen(
                     val active = selectedCategory == cat
                     Surface(
                         onClick = { selectedCategory = cat },
-                        color = if (active) ComposeColor(0xFF282A33) else ComposeColor.Transparent,
-                        shape = RoundedCornerShape(9.dp),
+                        color = if (active) StudioAccentSoft else StudioSurface,
+                        shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(
                             1.dp,
-                            if (active) ComposeColor.White.copy(alpha = 0.14f) else ComposeColor.Transparent
+                            if (active) StudioAccent.copy(alpha = 0.55f) else StudioBorderSubtle
                         )
                     ) {
                         Text(
                             text = cat,
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (active) InkPrimary else InkMuted,
+                            color = if (active) OnStudioAccentSoft else InkSecondary,
                             modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.5.dp)
                         )
                     }
                 }
             }
-            HorizontalDivider(color = ComposeColor.White.copy(alpha = 0.07f))
+            HorizontalDivider(color = StudioBorderSubtle)
         }
 
-        LazyColumn(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 340.dp),
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 22.dp),
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .navigationBarsPadding()
@@ -318,13 +322,13 @@ private fun StudioBrushCard(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(brush.name, style = MaterialTheme.typography.titleMedium, color = InkPrimary)
                             Surface(
-                                color = if (isSelected) StudioAccent.copy(alpha = 0.22f) else ComposeColor(0xFF252730),
+                                color = if (isSelected) StudioAccentSoft else StudioSurfaceElevated,
                                 shape = RoundedCornerShape(5.dp)
                             ) {
                                 Text(
                                     text = brush.nibShape.labelEs,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (isSelected) StudioAccent else InkSecondary,
+                                    color = if (isSelected) OnStudioAccentSoft else InkSecondary,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
@@ -498,13 +502,11 @@ private fun BrushEditorScreen(
             .fillMaxSize()
             .background(StudioVoid)
     ) {
-        // Machined Brush Editor Header
+        // Brush editor header
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(listOf(ComposeColor(0xFF1D1E24), ComposeColor(0xFF16171C)))
-                )
+                .background(StudioSurface)
                 .statusBarsPadding()
         ) {
             Row(
@@ -558,7 +560,7 @@ private fun BrushEditorScreen(
                     )
                 }
             }
-            HorizontalDivider(color = ComposeColor.White.copy(alpha = 0.07f))
+            HorizontalDivider(color = StudioBorderSubtle)
         }
 
         val testPadContent: @Composable (Modifier) -> Unit = { padModifier ->
@@ -597,7 +599,7 @@ private fun BrushEditorScreen(
                 Text(
                     text = "ÁREA DE PRUEBA · S-PEN / TÁCTIL",
                     style = MaterialTheme.typography.labelSmall,
-                    color = InkMuted.copy(alpha = 0.75f),
+                            color = ComposeColor.White.copy(alpha = 0.72f),
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(12.dp)
@@ -644,7 +646,7 @@ private fun BrushEditorScreen(
                         Text(
                             text = "${(livePressure * 100).toInt()}%",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (livePressure > 0f) InkPrimary else InkMuted
+                            color = if (livePressure > 0f) ComposeColor.White else InkMuted
                         )
                     }
                 }
@@ -674,7 +676,7 @@ private fun BrushEditorScreen(
                         focusedContainerColor = StudioSurface,
                         unfocusedContainerColor = StudioSurface,
                         focusedBorderColor = StudioAccent,
-                        unfocusedBorderColor = ComposeColor.White.copy(alpha = 0.08f)
+                        unfocusedBorderColor = StudioBorder
                     ),
                     modifier = Modifier
                         .weight(1.4f)
@@ -690,7 +692,7 @@ private fun BrushEditorScreen(
                         focusedContainerColor = StudioSurface,
                         unfocusedContainerColor = StudioSurface,
                         focusedBorderColor = StudioAccent,
-                        unfocusedBorderColor = ComposeColor.White.copy(alpha = 0.08f)
+                        unfocusedBorderColor = StudioBorder
                     ),
                     modifier = Modifier.weight(1f)
                 )
@@ -704,17 +706,17 @@ private fun BrushEditorScreen(
                         val active = draft.nibShape == nib
                         Surface(
                             onClick = { draft = draft.copy(nibShape = nib) },
-                            color = if (active) StudioAccentSoft else ComposeColor(0xFF1D1E24),
+                            color = if (active) StudioAccentSoft else StudioSurface,
                             shape = RoundedCornerShape(9.dp),
                             border = BorderStroke(
                                 1.dp,
-                                if (active) StudioAccent else ComposeColor.White.copy(alpha = 0.08f)
+                                if (active) StudioAccent else StudioBorderSubtle
                             )
                         ) {
                             Text(
                                 text = nib.labelEs,
                                 style = MaterialTheme.typography.labelLarge,
-                                color = if (active) ComposeColor.White else InkSecondary,
+                                color = if (active) OnStudioAccentSoft else InkSecondary,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.5.dp)
                             )
                         }
@@ -927,9 +929,9 @@ private fun BrushEditorScreen(
             }
 
             Surface(
-                color = ComposeColor(0xFF1B1C22),
+                color = StudioSurface,
                 shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, ComposeColor.White.copy(alpha = 0.08f)),
+                border = BorderStroke(1.dp, StudioBorderSubtle),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -1017,14 +1019,10 @@ private fun BrushParameterCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(
-                Brush.verticalGradient(listOf(ComposeColor(0xFF1F2027), ComposeColor(0xFF17181E)))
-            )
+            .background(StudioSurface)
             .border(
                 width = 1.dp,
-                brush = Brush.verticalGradient(
-                    listOf(ComposeColor.White.copy(alpha = 0.11f), ComposeColor.White.copy(alpha = 0.03f))
-                ),
+                color = StudioBorderSubtle,
                 shape = shape
             )
             .padding(14.dp)
@@ -1169,7 +1167,8 @@ private fun ResponseCurvePicker(
             ResponseCurve.entries.forEach { curve ->
                 val selected = curve == value
                 Surface(
-                    color = if (selected) StudioAccent else ComposeColor.White.copy(alpha = 0.06f),
+                    color = if (selected) StudioAccent else StudioSurfaceElevated,
+                    border = BorderStroke(1.dp, if (selected) StudioAccent else StudioBorderSubtle),
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.clickable { onValueChange(curve) }
                 ) {
@@ -1203,7 +1202,8 @@ private fun BrushImagePicker(
             options.forEach { (id, title) ->
                 val selected = id == value
                 Surface(
-                    color = if (selected) StudioAccent else ComposeColor.White.copy(alpha = 0.06f),
+                    color = if (selected) StudioAccent else StudioSurfaceElevated,
+                    border = BorderStroke(1.dp, if (selected) StudioAccent else StudioBorderSubtle),
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.clickable { onValueChange(id) }
                 ) {

@@ -65,6 +65,7 @@ import com.trazo.ui.components.StudioSectionHeader
 import com.trazo.ui.theme.InkMuted
 import com.trazo.ui.theme.InkPrimary
 import com.trazo.ui.theme.InkSecondary
+import com.trazo.ui.theme.OnStudioAccentSoft
 import com.trazo.ui.theme.StudioAccent
 import com.trazo.ui.theme.StudioAccentSoft
 import com.trazo.ui.theme.StudioBorder
@@ -225,7 +226,7 @@ fun NewCanvasModalSheet(
                         val active = selectedBg == bg
                         Surface(
                             onClick = { selectedBg = bg },
-                            color = if (active) StudioAccentSoft.copy(alpha = 0.6f) else StudioSurfaceElevated,
+                            color = if (active) StudioAccentSoft else StudioSurfaceElevated,
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, if (active) StudioAccent else StudioBorderSubtle),
                             modifier = Modifier
@@ -266,7 +267,7 @@ fun NewCanvasModalSheet(
                                         BackgroundChoice.GRAPHITE -> "Oscuro"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (active) Color.White else InkSecondary
+                            color = if (active) OnStudioAccentSoft else InkSecondary
                                 )
                             }
                         }
@@ -293,7 +294,7 @@ fun NewCanvasModalSheet(
                             Text(
                                 text = "#$tag",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (picked) StudioAccent else InkSecondary,
+                                color = if (picked) OnStudioAccentSoft else InkSecondary,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             )
                         }
@@ -415,7 +416,7 @@ fun EditArtworkMetadataDialog(
                             Text(
                                 text = "#$tag",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (active) StudioAccent else InkSecondary,
+                                color = if (active) OnStudioAccentSoft else InkSecondary,
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
                             )
                         }

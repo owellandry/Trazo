@@ -77,6 +77,7 @@ import com.trazo.ui.gallery.AlphaCheckerboard
 import com.trazo.ui.theme.InkMuted
 import com.trazo.ui.theme.InkPrimary
 import com.trazo.ui.theme.InkSecondary
+import com.trazo.ui.theme.OnStudioAccentSoft
 import com.trazo.ui.theme.StudioAccent
 import com.trazo.ui.theme.StudioAccentSoft
 import com.trazo.ui.theme.StudioBorder
@@ -186,7 +187,7 @@ fun FloatingBrushPopover(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                         ) {
                             Icon(Icons.Default.Add, contentDescription = null, tint = StudioAccent, modifier = Modifier.size(13.dp))
-                            Text("Nuevo", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                            Text("Nuevo", style = MaterialTheme.typography.labelSmall, color = OnStudioAccentSoft)
                         }
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
@@ -204,7 +205,7 @@ fun FloatingBrushPopover(
                         onClick = { selectedCat = cat },
                         color = if (active) StudioSurfaceHigh else Color.Transparent,
                         shape = RoundedCornerShape(7.dp),
-                        border = BorderStroke(1.dp, if (active) Color.White.copy(alpha = 0.14f) else Color.Transparent)
+                        border = BorderStroke(1.dp, if (active) StudioBorder else Color.Transparent)
                     ) {
                         Text(
                             text = cat,
@@ -228,11 +229,11 @@ fun FloatingBrushPopover(
                     val selected = (!isEraserMode && activeBrushId == brush.id) || (isEraserMode && brush.isEraser)
                     Surface(
                         onClick = { onSelectBrush(brush) },
-                        color = if (selected) StudioAccentSoft.copy(alpha = 0.6f) else Color(0xFF1A1B20),
+                        color = if (selected) StudioAccentSoft else StudioSurfaceElevated,
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(
                             width = 1.dp,
-                            color = if (selected) StudioAccent else Color.White.copy(alpha = 0.06f)
+                            color = if (selected) StudioAccent else StudioBorderSubtle
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -261,7 +262,7 @@ fun FloatingBrushPopover(
                                     Text(
                                         text = brush.name,
                                         style = MaterialTheme.typography.titleSmall,
-                                        color = if (selected) Color.White else InkPrimary
+                                        color = if (selected) OnStudioAccentSoft else InkPrimary
                                     )
                                     Text(
                                         text = "${brush.baseSizePx.toInt()}px",
@@ -355,7 +356,7 @@ fun FloatingColorPopover(
                     Surface(
                         color = StudioSurfaceHigh,
                         shape = RoundedCornerShape(6.dp),
-                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.08f))
+                        border = BorderStroke(0.8.dp, StudioBorder)
                     ) {
                         Text(
                             text = hexString,
@@ -639,7 +640,7 @@ fun FloatingLayersPopover(
                         Icon(
                             Icons.Default.Add,
                             contentDescription = "Añadir capa",
-                            tint = if (layers.size < 16) Color.White else InkMuted,
+                            tint = if (layers.size < 16) StudioAccent else InkMuted,
                             modifier = Modifier.padding(6.dp).size(15.dp)
                         )
                     }
@@ -661,14 +662,14 @@ fun FloatingLayersPopover(
                     val selected = mode == fillReferenceMode
                     Surface(
                         onClick = { onFillReferenceMode(mode) },
-                        color = if (selected) StudioAccentSoft else Color(0xFF1A1B20),
+                        color = if (selected) StudioAccentSoft else StudioSurfaceElevated,
                         shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, if (selected) StudioAccent else Color.White.copy(alpha = 0.08f))
+                        border = BorderStroke(1.dp, if (selected) StudioAccent else StudioBorderSubtle)
                     ) {
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (selected) Color.White else InkSecondary,
+                            color = if (selected) OnStudioAccentSoft else InkSecondary,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                         )
                     }
@@ -679,9 +680,9 @@ fun FloatingLayersPopover(
                 val isSelected = layer.id == activeLayerId
                 Surface(
                     onClick = { onSelectLayer(layer.id) },
-                    color = if (isSelected) StudioAccentSoft.copy(alpha = 0.52f) else Color(0xFF1A1B20),
+                    color = if (isSelected) StudioAccentSoft else StudioSurfaceElevated,
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, if (isSelected) StudioAccent else Color.White.copy(alpha = 0.06f)),
+                    border = BorderStroke(1.dp, if (isSelected) StudioAccent else StudioBorderSubtle),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(modifier = Modifier.fillMaxWidth()) {
@@ -730,7 +731,7 @@ fun FloatingLayersPopover(
                                         Text(
                                             text = layer.name,
                                             style = MaterialTheme.typography.titleSmall,
-                                            color = if (isSelected) Color.White else InkPrimary
+                                            color = if (isSelected) OnStudioAccentSoft else InkPrimary
                                         )
                                         Text(
                                             text = buildList {
@@ -792,9 +793,9 @@ fun FloatingLayersPopover(
                     val active = bg.argb == backgroundColorArgb
                     Surface(
                         onClick = { onBackgroundChange(bg.argb) },
-                        color = if (active) StudioAccentSoft else Color(0xFF1A1B20),
+                        color = if (active) StudioAccentSoft else StudioSurfaceElevated,
                         shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, if (active) StudioAccent else Color.White.copy(alpha = 0.08f)),
+                        border = BorderStroke(1.dp, if (active) StudioAccent else StudioBorderSubtle),
                         modifier = Modifier.weight(1f)
                     ) {
                         Column(
@@ -822,7 +823,7 @@ fun FloatingLayersPopover(
                                     BackgroundChoice.GRAPHITE -> "Oscuro"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (active) Color.White else InkSecondary,
+                                color = if (active) OnStudioAccentSoft else InkSecondary,
                                 maxLines = 1
                             )
                         }

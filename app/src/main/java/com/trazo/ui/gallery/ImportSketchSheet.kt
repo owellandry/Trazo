@@ -38,7 +38,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,9 +47,13 @@ import com.trazo.ui.components.StudioSectionHeader
 import com.trazo.ui.theme.InkMuted
 import com.trazo.ui.theme.InkPrimary
 import com.trazo.ui.theme.InkSecondary
+import com.trazo.ui.theme.StudioBorder
+import com.trazo.ui.theme.StudioBorderSubtle
 import com.trazo.ui.theme.StudioAccent
 import com.trazo.ui.theme.StudioSuccess
 import com.trazo.ui.theme.StudioSurface
+import com.trazo.ui.theme.StudioSurfaceElevated
+import com.trazo.ui.theme.StudioSurfaceHigh
 import com.trazo.ui.theme.StylusTeal
 import com.trazo.ui.theme.StylusTealContainer
 
@@ -132,8 +135,8 @@ fun ImportSketchModalSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(infoShape)
-                    .background(Brush.verticalGradient(listOf(Color(0xFF21232B), Color(0xFF181A20))))
-                    .border(1.dp, Color.White.copy(alpha = 0.09f), infoShape)
+                    .background(StudioSurfaceElevated)
+                    .border(1.dp, StudioBorderSubtle, infoShape)
                     .padding(14.dp)
             ) {
                 Box(
@@ -157,7 +160,7 @@ fun ImportSketchModalSheet(
 
             if (progress.isImporting) {
                 Surface(
-                    color = Color(0xFF1C1E26),
+                    color = StudioSurfaceElevated,
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, StudioAccent.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth()
@@ -191,7 +194,7 @@ fun ImportSketchModalSheet(
                             LinearProgressIndicator(
                                 progress = { (progress.processedCount.toFloat() / progress.totalCount.toFloat()).coerceIn(0f, 1f) },
                                 color = StudioAccent,
-                                trackColor = Color(0xFF2B2E38),
+                                trackColor = StudioSurfaceHigh,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(5.dp)
@@ -200,7 +203,7 @@ fun ImportSketchModalSheet(
                         } else {
                             LinearProgressIndicator(
                                 color = StudioAccent,
-                                trackColor = Color(0xFF2B2E38),
+                                trackColor = StudioSurfaceHigh,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(5.dp)
@@ -257,8 +260,8 @@ fun ImportSketchModalSheet(
                         .fillMaxWidth()
                         .height(52.dp)
                         .clip(folderBtnShape)
-                        .background(Color(0xFF22242D))
-                        .border(1.dp, Color.White.copy(alpha = 0.12f), folderBtnShape)
+                        .background(StudioSurfaceElevated)
+                        .border(1.dp, StudioBorder, folderBtnShape)
                         .clickable(enabled = !progress.isImporting) {
                             folderLauncher.launch(null)
                         }
