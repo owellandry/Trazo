@@ -23,7 +23,7 @@ import kotlin.math.roundToInt
 object BucketFillEngine {
     private const val COLOR_TOLERANCE = 66
     private const val ALPHA_TOLERANCE = 24
-    private const val FILL_EDGE_OVERLAP_PIXELS = 3
+    private const val FILL_EDGE_OVERLAP_PIXELS = 2
     private const val CONTOUR_ALPHA = 8
     private const val FILL_WORK_EDGE = 2048
     private const val MAX_STACK_ENTRIES = 4_000_000
@@ -150,14 +150,11 @@ object BucketFillEngine {
         val seed = pixels[startY * width + startX]
         val visited = floodRegion(pixels, width, height, startX, startY, seed)
         if (visited.isEmpty) return null
-        // New fills tuck under the soft stroke edge to prevent seams. Recoloring an opaque
-        // component uses only its existing coverage; expanding it would increase edge alpha
-        // and make the outline appear thicker on the first repaint.
-        val expanded = if (tapWasOpaque) {
-            visited
-        } else {
-            expandFillMask(visited, pixels, width, height, FILL_EDGE_OVERLAP_PIXELS, seed)
-        }
+        // Always prepare new coverage beneath the edge. Whether the tap was opaque describes
+        // the seed pixel; it does not tell us whether antialiased edge pixels stayed translucent
+        // after being composited over opaque paint. Recoloring an existing fill uses `visited`
+        // separately and preserves that mask's alpha in recolorExistingFillMask.
+        val expanded = expandFillMask(visited, pixels, width, height, FILL_EDGE_OVERLAP_PIXELS, seed)
 
         for (index in pixels.indices) {
             pixels[index] = if (expanded.get(index)) fillColorArgb else Color.TRANSPARENT
@@ -393,9 +390,10 @@ object BucketFillEngine {
 
     private fun isContourPixel(pixel: Int, seedArgb: Int): Boolean {
         val alpha = pixel ushr 24
-        // Only the soft fringe of the stroke. Opaque paper and neighboring fills stay put,
-        // so a second fill cannot paint a halo outside the shape.
-        if (alpha < CONTOUR_ALPHA || alpha >= 250) return false
+        // Keep nonzero antialiased contour pixels even when they became fully opaque after
+        // compositing over a filled background. The edge expansion is spatially limited, and
+        // is rendered below the original linework so its antialias coverage remains visible.
+        if (alpha < CONTOUR_ALPHA) return false
         return !sameInk(pixel, seedArgb)
     }
 
